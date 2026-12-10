@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCli } from '../backends/claude-cli.mjs';
 import { AntigravityBackend } from '../backends/antigravity.mjs';
+import { codexExecutionParams } from '../backends/transport.mjs';
 import { loadBackend } from '../backends/load.mjs';
+import { query as fakeClaudeQuery } from '../dev/fake-claude.mjs';
 
 const fixture = (name) => fileURLToPath(new URL('./fixtures/' + name, import.meta.url));
 
@@ -62,6 +65,20 @@ test('stdio Codex lists, reads and submits using safe defaults unless explicitly
         );
       }
       assert.equal(permits('turn/steer').expectedTurnId, 'current');
+      await backend.client.send(
+        'existing',
+        'use selected permissions',
+        'message-3',
+        [],
+        'auto-edit',
+      );
+      const latest = readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map(JSON.parse)
+        .findLast((m) => m.method === 'turn/start');
+      assert.equal(latest.params.approvalPolicy, 'never');
+      assert.equal(latest.params.sandboxPolicy.type, 'workspaceWrite');
     } finally {
       await backend.close();
     }
@@ -92,6 +109,35 @@ test('Claude declines tools requiring approval by default and explicit yolo stil
     } finally {
       await claude.close();
     }
+  }
+});
+
+test('Claude switches to native acceptEdits on the next idle turn', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-execution-switch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const modes = [];
+  const query = (request) => {
+    modes.push(request.options.permissionMode);
+    const fake = fakeClaudeQuery(request);
+    fake.setPermissionMode = async (mode) => modes.push(mode);
+    return fake;
+  };
+  const claude = new ClaudeCli({ id: 'claude', configDir: dir }, dir, { query });
+  try {
+    const { id } = await claude.create({ cwd: dir }, 'create');
+    await claude.send(id, 'ask me', 'ask', [], 'default');
+    const proc = claude.live.get(id);
+    for (let i = 0; !proc.pending && i < 100; i++) await delay(20);
+    assert.equal(proc.pending?.kind, 'input');
+    await claude.send(id, 'next edit', 'appended', [], 'auto-edit');
+    assert.deepEqual(modes, ['default']);
+    proc.pending.resolve({ behavior: 'allow', updatedInput: { answers: {} } });
+    for (let i = 0; proc.busy && i < 100; i++) await delay(20);
+    assert.equal(proc.busy, false);
+    await claude.send(id, 'an edit', 'auto', [], 'auto-edit');
+    assert.deepEqual(modes, ['default', 'acceptEdits']);
+  } finally {
+    await claude.close();
   }
 });
 
@@ -161,5 +207,56 @@ test('Antigravity grants permissions and adds the CLI skip flag only in yolo mod
     } finally {
       await backend.close();
     }
+  }
+});
+
+test('Codex maps explicit turn execution without overriding an inherited policy', () => {
+  const turn = { threadId: 'existing' };
+  assert.equal(codexExecutionParams('turn/start', turn, null, true), turn);
+  for (const [mode, policy, sandbox] of [
+    ['default', 'on-request', 'workspaceWrite'],
+    ['auto-edit', 'never', 'workspaceWrite'],
+    ['yolo', 'never', 'dangerFullAccess'],
+  ]) {
+    const params = codexExecutionParams('turn/start', turn, mode, true);
+    assert.equal(params.approvalPolicy, policy);
+    assert.equal(params.sandboxPolicy.type, sandbox);
+  }
+});
+
+test('Antigravity selects accept-edits and uses a separate launcher for Full access', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-session-execution-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = fileURLToPath(new URL('../dev/fake-agy.mjs', import.meta.url));
+  const backend = new AntigravityBackend(
+    { id: 'agy', appDataDir: dir, command: [process.execPath, fake, dir] },
+    dir,
+  );
+  const cli = backend.client;
+  const captured = [];
+  try {
+    const review = await cli.connection(false);
+    const call = review.call.bind(review);
+    review.call = (method, params, ...rest) => {
+      if (method === 'session/set_mode') captured.push(params.modeId);
+      return call(method, params, ...rest);
+    };
+    const { id } = await cli.create({ cwd: dir }, 'request');
+    for (const mode of ['default', 'auto-edit']) {
+      await cli.send(id, 'Check workspace', mode, [], mode);
+      for (let i = 0; cli.runs.has(id) && i < 100; i++) await delay(20);
+      assert.equal(cli.runs.has(id), false);
+    }
+    assert.deepEqual(captured, ['default', 'accept-edits']);
+    const full = await cli.connection(true);
+    assert.notEqual(full, review);
+    assert.equal(await cli.connection(false), review);
+    assert.equal(await cli.connection(true), full);
+    await cli.send(id, 'Check workspace', 'full', [], 'yolo');
+    assert.equal(cli.runs.get(id)?.conn, full);
+    for (let i = 0; cli.runs.has(id) && i < 100; i++) await delay(20);
+    assert.equal(cli.runs.has(id), false);
+  } finally {
+    await backend.close();
   }
 });

@@ -13,13 +13,16 @@ const HELP = `everysession-bridge connects to agents on any device through the E
 Sessions use the permission policy configured on their device.
 
   everysession-bridge devices
-  everysession-bridge sessions [device] [agent] [--cwd path] [--search text] [--active] [--limit n]
+  everysession-bridge sessions [device] [agent] [--cwd path] [--search text] [--active] [--archived] [--limit n]
   everysession-bridge show <session> [--turns n] [--all]
   everysession-bridge models <device> <agent>
   everysession-bridge tasks [--active] [--session session]
-  everysession-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--file path]... [--wait]
-  everysession-bridge send <session> <prompt|-> [--file path]... [--wait]
+  everysession-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--permission ask|auto-edit|full] [--file path]... [--wait]
+  everysession-bridge send <session> <prompt|-> [--permission ask|auto-edit|full] [--file path]... [--wait]
   everysession-bridge settings <session> [--model m] [--effort e]
+  everysession-bridge archive <session>...
+  everysession-bridge unarchive <session>...
+  everysession-bridge delete <session>... --yes
   everysession-bridge stop <session>
   everysession-bridge wait <task|session> [--timeout seconds]
   everysession-bridge watch <session> [--timeout seconds]
@@ -35,7 +38,7 @@ Use --json with new, send, sessions, devices, or show for JSON output.`;
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = { file: [] },
   pos = [];
-const BOOLEAN = ['all', 'active', 'wait', 'json', 'help'];
+const BOOLEAN = ['all', 'active', 'wait', 'json', 'help', 'archived', 'yes'];
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === '-' || !a.startsWith('--')) pos.push(a);
@@ -215,10 +218,40 @@ async function upload(target, file) {
   });
   return { path: r.path, name: r.name, mime: mimeOf(path) };
 }
+const permissions = new Map([
+  ['ask', 'default'],
+  ['auto-edit', 'auto-edit'],
+  ['full', 'yolo'],
+]);
+const permissionName = (mode) =>
+  [...permissions].find(([, execution]) => execution === mode)?.[0] || 'inherit';
+function requestedExecution() {
+  if (!Object.hasOwn(flags, 'permission')) return undefined;
+  if (!permissions.has(flags.permission)) usage('--permission ask|auto-edit|full');
+  return permissions.get(flags.permission);
+}
+async function manageSessions(method) {
+  if (!pos.length || (method === 'delete' && !flags.yes))
+    usage(method + ' <session>...' + (method === 'delete' ? ' --yes' : ''));
+  const targets = await Promise.all(pos.map(sessionOf));
+  let failed = false;
+  for (const target of targets) {
+    try {
+      const { id } = await action(target, method);
+      await settle(id);
+      console.log(method + ' ' + label(target));
+    } catch (error) {
+      failed = true;
+      note(label(target) + ' — ' + error.message);
+    }
+  }
+  return failed ? 1 : 0;
+}
 async function send(target, text, files) {
+  const execution = requestedExecution();
   const attached = [];
   for (const f of files) attached.push(await upload(target, f));
-  const { id } = await action(target, 'send', { text, files: attached, from: caller() });
+  const { id } = await action(target, 'send', { text, files: attached, from: caller(), execution });
   return { ...target, task: id, files: attached.map((f) => f.path) };
 }
 
@@ -301,10 +334,19 @@ async function showSession(target, n = 1, all = false) {
   const t = live.thread || {};
   const state = stateOf(live);
   const list = n <= 2 ? (live.turns || []).slice(0, n).reverse() : await turns(target, n);
-  if (flags.json) return console.log(JSON.stringify({ ...target, state, thread: t, turns: list }));
+  if (flags.json)
+    return console.log(
+      JSON.stringify({
+        ...target,
+        state,
+        permission: permissionName(t.execution),
+        thread: t,
+        turns: list,
+      }),
+    );
   console.log(
     `${label(target)} · ${{ running: 'running', input: 'awaiting answer', approval: 'awaiting approval', idle: 'idle' }[state]}` +
-      `${t.model ? ' · ' + t.model : ''}${t.cwd ? ' · ' + t.cwd : ''}`,
+      `${t.model ? ' · ' + t.model : ''} · permission: ${permissionName(t.execution)}${t.cwd ? ' · ' + t.cwd : ''}`,
   );
   if (live.pendingAction) console.log(pendingText(live.pendingAction, target));
   for (const turn of list) console.log('\n' + turnText(turn, all || n > 1));
@@ -427,10 +469,14 @@ const commands = {
       .filter((s) => (!device || s.device === device) && (!backend || s.backend === backend))
       .filter((s) => !cwd || (s.cwd || '').toLowerCase().includes(cwd))
       .filter((s) => !search || `${s.title} ${s.preview}`.toLowerCase().includes(search))
+      .filter((s) => !!s.archived === !!flags.archived)
       .filter((s) => !flags.active || s.state !== 'idle')
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, Number(flags.limit) || 20);
-    if (flags.json) return console.log(JSON.stringify(rows));
+    if (flags.json)
+      return console.log(
+        JSON.stringify(rows.map((r) => ({ ...r, permission: permissionName(r.execution) }))),
+      );
     for (const s of rows)
       console.log(
         [
@@ -487,6 +533,7 @@ const commands = {
     if (!body) throw new Exit('Prompt is empty');
     const target = await agentOf(device, agent);
     const settings = {
+      execution: requestedExecution(),
       ...(flags.model ? { model: flags.model } : {}),
       ...(flags.effort ? { effort: flags.effort } : {}),
     };
@@ -527,6 +574,9 @@ const commands = {
     await settle(id);
     console.log('Updated ' + label(target));
   },
+  archive: () => manageSessions('archive'),
+  unarchive: () => manageSessions('unarchive'),
+  delete: () => manageSessions('delete'),
   async stop() {
     const target = await sessionOf(pos[0]);
     const { id } = await action(target, 'stop');

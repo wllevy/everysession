@@ -2,6 +2,8 @@ import { appError, errorPayload } from '../shared/errors.mjs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { readdir, stat } from 'node:fs/promises';
+import { allowedExecutions } from '../shared/execution.mjs';
+import { SessionControls, trashSession } from '../connector/session-controls.mjs';
 import { indexRow, projectLive, projectTurn, projectItem } from '../shared/project.mjs';
 const MAX_FILE = 20 * 1024 * 1024;
 const SKIP = new Set(['node_modules', '__pycache__', 'site-packages', 'dist-packages']);
@@ -50,6 +52,12 @@ export class Backend {
     this.monitor = null;
     this.yolo = entry.execution === 'yolo';
     this.nativeInput = false;
+    this.controls = new SessionControls();
+    this.runningExecutions = new Map();
+    this.executionOptions = allowedExecutions(entry.maxExecution);
+    this.defaultExecution = this.executionOptions.includes(entry.execution ?? 'default')
+      ? (entry.execution ?? 'default')
+      : this.executionOptions.at(-1);
   }
   // Advertised to the hub in the connector's hello message.
   get capability() {
@@ -60,7 +68,10 @@ export class Backend {
       respond: this.canRespond,
       compact: this.canCompact,
       backend: this.kind,
-      executionMode: this.yolo ? 'yolo' : 'default',
+      executionMode: this.defaultExecution,
+      executionOptions: this.executionOptions,
+      archive: true,
+      deleteSession: this.canDeleteSession,
       nativeInput: this.nativeInput,
       serviceTier: this.nativeInput,
       methods: [
@@ -72,6 +83,92 @@ export class Backend {
         ...(this.canReadQuota ? ['quota'] : []),
       ],
     };
+  }
+  configureControls(directory) {
+    this.dataDir = directory;
+    this.controls = new SessionControls(directory, this.id);
+  }
+  get canDeleteSession() {
+    return typeof this.client.deleteSession === 'function';
+  }
+  validateExecution(mode) {
+    if (!this.executionOptions.includes(mode)) {
+      const error = appError('executionNotAllowed', { mode });
+      error.outcome = 'rejected';
+      throw error;
+    }
+    return mode;
+  }
+  executionFor(id) {
+    const mode = this.controls.get(id).execution;
+    return mode ? (this.executionOptions.includes(mode) ? mode : this.defaultExecution) : null;
+  }
+  controlledThread(thread) {
+    const flags = this.controls.get(thread.id);
+    if (thread.status?.type !== 'active') this.runningExecutions.delete(thread.id);
+    return {
+      ...thread,
+      execution: this.executionFor(thread.id),
+      ...(thread.status?.type === 'active' &&
+        this.runningExecutions.has(thread.id) && {
+          runningExecution: this.runningExecutions.get(thread.id),
+        }),
+      archived: thread.archived ?? !!flags.archived,
+    };
+  }
+  async changeExecution(id, mode) {
+    this.validateExecution(mode);
+    const thread = await this.threadState(await this.readThread(id));
+    if (thread.readOnly) throw appError('sessionReadOnly');
+    this.controls.update(id, { execution: mode });
+    return this.controlledThread(thread);
+  }
+  async createSession(args, id) {
+    const execution = this.validateExecution(args.settings?.execution ?? this.defaultExecution);
+    const result = await this.create({ ...args, settings: { ...args.settings, execution } }, id);
+    const threadId = result.id || result.thread?.id;
+    if (threadId) this.controls.update(threadId, { execution });
+    return { ...result, execution };
+  }
+  async send(session, text, id, files, requested, running) {
+    if (this.controls.get(session).deleted) {
+      throw Object.assign(appError('sessionDeleted'), { outcome: 'rejected' });
+    }
+    if (requested !== undefined) {
+      this.validateExecution(requested);
+      this.controls.update(session, { execution: requested });
+    }
+    if (!running) await this.client.prepare(session, true);
+    const execution = running
+      ? (this.runningExecutions.get(session) ?? null)
+      : this.executionFor(session);
+    const turn = await this.client.send(session, text, id, files, execution);
+    if (!running) this.runningExecutions.set(session, execution);
+    return turn;
+  }
+  async archiveSession(id, archived) {
+    const thread = await this.threadState(await this.readThread(id));
+    if (thread.readOnly) throw appError('sessionReadOnly');
+    await this.client.archiveSession?.(id, archived);
+    this.controls.update(id, { archived });
+    return indexRow(this.controlledThread({ ...thread, archived }));
+  }
+  async deleteSession(id) {
+    if (this.controls.get(id).deleted) return;
+    if (!this.canDeleteSession) throw appError('sessionDeleteUnsupported');
+    const snap = await this.liveSnapshot(id);
+    if (snap.thread.readOnly) throw appError('sessionReadOnly');
+    if (
+      snap.thread.status.type === 'active' ||
+      snap.turns.some((turn) => turn.status === 'inProgress')
+    )
+      throw appError('sessionDeleteActive');
+    const plan = await this.client.deletionPlan(id);
+    await trashSession(this.dataDir, this.id, id, plan, async () => {
+      await this.client.deleteSession(id, plan);
+    });
+    this.controls.update(id, { deleted: true, execution: null, archived: false });
+    this.runningExecutions.delete(id);
   }
   canSendWhileRunning() {
     return this.nativeInput;
@@ -104,14 +201,16 @@ export class Backend {
     return (await this.client.snapshot(id)).thread;
   }
   async index() {
-    const threads = await this.list(),
+    const threads = (await this.list()).filter((thread) => !this.controls.get(thread.id).deleted),
       rows = [];
     for (let offset = 0; offset < threads.length; offset += 32)
       rows.push(
         ...(await Promise.all(
           threads
             .slice(offset, offset + 32)
-            .map(async (t) => indexRow(this.indexThread(await this.threadState(t), t))),
+            .map(async (t) =>
+              indexRow(this.controlledThread(this.indexThread(await this.threadState(t), t))),
+            ),
         )),
       );
     if (this.canRespond)
@@ -125,8 +224,9 @@ export class Backend {
   }
   // A row for one session, pushed when its local files change.
   async row(id, thread) {
+    if (this.controls.get(id).deleted) return null;
     thread ??= await this.readThread(id);
-    return indexRow(await this.threadState(this.prepareThread(thread)));
+    return indexRow(this.controlledThread(await this.threadState(this.prepareThread(thread))));
   }
   async liveSnapshot(session) {
     const snap = await this.snapshot(session, { activity: true });
@@ -166,7 +266,7 @@ export class Backend {
   }
   async live(session) {
     const snap = await this.liveSnapshot(session);
-    snap.thread = this.prepareThread(snap.thread);
+    snap.thread = this.controlledThread(this.prepareThread(snap.thread));
     return projectLive(snap);
   }
   async items(session, turnId, cursor) {

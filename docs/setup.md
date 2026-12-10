@@ -173,11 +173,27 @@ Keep `trustProxy: false` unless a trusted proxy always overwrites `X-Real-IP` wi
 
 A single Hub password grants the ability to run code on every connected device with that device's connector account and backend permissions. The sign-in cookie lasts 30 days. See [SECURITY.md](../SECURITY.md) before allowing remote access.
 
-Each backend has an `execution` setting. With `"default"` (also used when omitted), the standalone Codex client uses workspace-write with on-request approval. The daemon uses that policy for new web threads and preserves the existing policy on resumed and running threads. Desktop-owned threads keep the desktop thread policy. The browser handles Codex command and file-change approvals and questions. Claude keeps its standard permission mode and declines tools requiring additional approval, while showing its questions in the browser.
+### Session permissions
 
-Antigravity uses an EverySession review profile in the connector data directory and selects the ACP Default mode before each web turn. The profile asks for approval for commands, writes, work outside the sandbox, MCP tools, and web actions. Allow once or decline in the browser. The profile has its own settings and uses the CLI's existing sign-in. Use a version of `agy` that supports `--cli_dir_name` and the ACP Default mode. Tested with `agy 1.5.26`.
+Set `execution` on a backend for the initial choice in a new web session. Each session remembers its own choice on the device. Changes during a turn take effect on the next turn. A session opened elsewhere inherits its existing policy until you choose a mode. Code execution initiated in the terminal continues under the terminal's own settings.
 
-Set `"execution": "yolo"` for a specific backend and restart the connector if you want it to run without interactive tool approvals. This sets full filesystem access and never-ask for new Codex work, grants Claude tool permission callbacks while keeping questions, and supplies Antigravity's skip-permissions flag. On a shared Codex daemon, web turn settings can also affect other clients of the same thread. Use a separate Codex home or stdio when you need permission isolation.
+| Choice                  | Codex                                                                                                           | Claude Code                                                                                              | Antigravity                                                           |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Ask (`default`)         | Workspace-write with on-request escalation                                                                      | Normal permission mode. The connector declines tools requiring extra approval and shows agent questions. | The device review profile prompts for approval in the browser.        |
+| Auto-edit (`auto-edit`) | Workspace-write with no escalation prompts. In-sandbox commands can run, and actions requiring escalation fail. | Native `acceptEdits`.                                                                                    | Native ACP `accept-edits`.                                            |
+| Full access (`yolo`)    | Full filesystem access with no approval prompts.                                                                | Approves tool callbacks. Agent questions remain interactive.                                             | A separate ACP process started with `--dangerously-skip-permissions`. |
+
+The Hub password gives access to the permission control. The browser asks for confirmation before switching to Full access. Set `maxExecution: "default"` to allow Ask only or `maxExecution: "auto-edit"` to allow the first two choices. The default maximum is `"yolo"`. The device enforces the maximum also for Bridge calls. Changes to the device file take effect when its connector restarts. On a shared Codex daemon, explicit web-selected policies can affect other clients of the same thread. Use a separate Codex home or stdio when you need isolation.
+
+Antigravity uses a separate review profile and native execution modes. Each ACP process retains its own in-memory view of the conversation. EverySession reloads from disk on a policy or external conversation change when the cached copy is stale. Use an agy version with `--cli_dir_name` and ACP Default and Accept edits modes.
+
+Bridge accepts `--permission ask|auto-edit|full` on `new` and `send`. A send with an explicit permission waits for the current turn to finish. See `everysession-bridge help`.
+
+### Manage sessions
+
+Use the session menu to archive, unarchive, or delete. The Archived filter in the sidebar and overview shows archived work. Use **Select sessions** in the sidebar for bulk actions. The connector must be online. Active sessions and sessions with queued work need to finish or be stopped before deletion.
+
+Codex uses the native thread APIs. Claude transcripts and Antigravity conversations are backed up under the connector's `dataDir/trash` before deletion. For native deletion, the connector saves a copy first and the agent removes the original. Trash stays on the device for seven days. Archive is reversible from the web. Recovering deleted files requires access to the device. Bridge supports `archive`, `unarchive`, and `delete --yes` with multiple session references.
 
 ## Run as user services on Linux
 

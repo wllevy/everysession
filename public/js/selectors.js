@@ -7,6 +7,7 @@ export function filterRows(rows, filter) {
   const query = filter.query.trim().toLowerCase();
   return rows.filter(
     (r) =>
+      !!r.archived === !!filter.archived &&
       (!filter.device || r.device === filter.device) &&
       (!filter.backend || r.backend === filter.backend) &&
       (!query || [r.title, r.preview, r.cwd, r.id].some((v) => v?.toLowerCase().includes(query))),

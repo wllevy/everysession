@@ -1,3 +1,4 @@
+import { Permission } from './Permission.js';
 import { t } from '../i18n/index.js';
 import { html, useState } from '../../vendor/preact-htm.mjs';
 import { useStore, setState, guard, action } from '../store.js';
@@ -26,10 +27,13 @@ export function NewSession() {
     ),
     [cwd, setCwd] = useState(mode === 'same' ? thread?.cwd || '' : ''),
     [query, setQuery] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [permission, setPermission] = useState(null);
   const backends = s.devices.find((d) => d.id === device)?.backends || [];
   const selected = backends.find((b) => b.id === backend) || backends[0],
     restoring = !!s.newSession?.restore;
+  const chosen = permission?.device === device && permission?.id === selected?.id;
+  const execution = chosen ? permission.mode : selected?.executionMode;
   const inherited = selected?.id === current.backend ? thread : null;
   const dirs = [
     ...new Set(
@@ -58,12 +62,20 @@ export function NewSession() {
       <form
         onSubmit=${guard(async (e) => {
           e.preventDefault();
+          if (
+            selected?.executionOptions &&
+            execution === 'yolo' &&
+            !chosen &&
+            !window.confirm(t('permissionConfirmFull'))
+          )
+            return;
           setBusy(true);
           try {
             const result = await action({ device, backend: selected.id }, 'create', {
               cwd,
               ...(restoring ? { sourceId: current.session } : {}),
               settings: {
+                ...(selected?.executionOptions && { execution }),
                 ...(inherited?.model ? { model: inherited.model } : {}),
                 ...(selected?.serviceTier && inherited?.serviceTier !== undefined
                   ? { serviceTier: inherited.serviceTier }
@@ -163,6 +175,11 @@ export function NewSession() {
               (inherited.reasoningEffort ? ' · ' + inherited.reasoningEffort : '')
             : t('useTheSelectedDeviceSDefaultModel')}
         </p>
+        <${Permission}
+          capability=${selected}
+          value=${execution}
+          onChange=${(mode) => setPermission({ device, id: selected.id, mode })}
+        />
         <button
           class="primary"
           disabled=${busy ||

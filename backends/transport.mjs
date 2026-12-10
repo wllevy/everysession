@@ -1,14 +1,22 @@
 import { appError } from '../shared/errors.mjs';
 export const approvalNeeded = () => appError('approvalRequired');
 
-export function codexExecutionParams(method, params, yolo, shared = false) {
+export function codexExecutionParams(method, params, execution, shared = false) {
   if (!['thread/start', 'thread/resume', 'thread/fork', 'turn/start'].includes(method))
     return params;
-  if (shared && !yolo && method !== 'thread/start' && method !== 'thread/fork') return params;
+  if (execution == null) return params;
+  const yolo = execution === true || execution === 'yolo';
+  if (
+    shared &&
+    !yolo &&
+    (method === 'thread/resume' || (execution === false && method === 'turn/start'))
+  )
+    return params;
   const { permissions, ...rest } = params;
-  const policy = yolo
-    ? { approvalPolicy: 'never' }
-    : { approvalPolicy: 'on-request', approvalsReviewer: 'user' };
+  const policy =
+    yolo || execution === 'auto-edit'
+      ? { approvalPolicy: 'never' }
+      : { approvalPolicy: 'on-request', approvalsReviewer: 'user' };
   return method === 'turn/start'
     ? { ...rest, ...policy, sandboxPolicy: { type: yolo ? 'dangerFullAccess' : 'workspaceWrite' } }
     : { ...rest, ...policy, sandbox: yolo ? 'danger-full-access' : 'workspace-write' };

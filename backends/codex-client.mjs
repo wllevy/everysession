@@ -49,8 +49,8 @@ export class CodexClient extends EventEmitter {
       this.emit('disconnected');
     });
   }
-  request(method, params = {}) {
-    return this.rpc.request(method, codexExecutionParams(method, params, this.yolo, this.shared));
+  request(method, params = {}, execution = this.yolo) {
+    return this.rpc.request(method, codexExecutionParams(method, params, execution, this.shared));
   }
   reply(message, channel) {
     return this.rpc.reply(message, channel);
@@ -91,11 +91,15 @@ export class CodexClient extends EventEmitter {
     if (!isAbsolute(cwd)) throw outcome(appError('absoluteProjectPath'), 'rejected');
     if (!(await stat(cwd).catch(() => null))?.isDirectory())
       throw outcome(appError('projectDirectoryNotFound'), 'rejected');
-    const response = await this.request('thread/start', {
-      cwd,
-      ...(settings.model ? { model: settings.model } : {}),
-      ...(settings.effort ? { config: { model_reasoning_effort: settings.effort } } : {}),
-    });
+    const response = await this.request(
+      'thread/start',
+      {
+        cwd,
+        ...(settings.model ? { model: settings.model } : {}),
+        ...(settings.effort ? { config: { model_reasoning_effort: settings.effort } } : {}),
+      },
+      settings.execution,
+    );
     this.attached.add(response.thread.id);
     return { ...response.thread, model: response.model, reasoningEffort: response.reasoningEffort };
   }
@@ -136,7 +140,7 @@ export class CodexClient extends EventEmitter {
     } while (cursor);
     return models;
   }
-  async prepare(id) {
+  async prepare(id, preservePolicy = false) {
     await this.rpc.connect();
     if (this.attached.has(id)) return;
     const { thread } = await this.request('thread/read', { threadId: id });
@@ -149,7 +153,8 @@ export class CodexClient extends EventEmitter {
       }
       return;
     }
-    if (['notLoaded', 'unloaded'].includes(thread.status.type)) await this.resume(id);
+    if (['notLoaded', 'unloaded'].includes(thread.status.type))
+      await this.resume(id, preservePolicy);
     this.attached.add(id);
   }
   async settingsPatch(id, thread, settings) {
@@ -191,9 +196,9 @@ export class CodexClient extends EventEmitter {
     ];
     return { threadId: id, clientUserMessageId: inputId, input };
   }
-  async send(id, text, inputId, files = []) {
+  async send(id, text, inputId, files = [], execution) {
     const params = this.turnInput(id, text, inputId, files);
-    if (!this.running.has(id)) await this.prepare(id);
+    if (!this.running.has(id)) await this.prepare(id, execution !== undefined);
     const expectedTurnId = this.running.get(id);
     if (expectedTurnId) {
       const result = await this.request('turn/steer', { ...params, expectedTurnId });
@@ -201,12 +206,57 @@ export class CodexClient extends EventEmitter {
     }
     this.starting.add(id);
     try {
-      const { turn } = await this.request('turn/start', params);
+      const { turn } = await this.request('turn/start', params, execution);
       this.ownTurns.set(id, turn.id);
       return turn;
     } finally {
       this.starting.delete(id);
     }
+  }
+  archiveSession(id, archived) {
+    return this.request(archived ? 'thread/archive' : 'thread/unarchive', { threadId: id });
+  }
+  async deletionPlan(id) {
+    const { thread } = await this.request('thread/read', { threadId: id });
+    // The native delete can cascade to spawned subagents. Save their rollouts as well.
+    const children = new Map();
+    for (const archived of [false, true]) {
+      let cursor;
+      do {
+        const page = await this.request('thread/list', {
+          limit: 100,
+          archived,
+          sourceKinds: [
+            'subAgent',
+            'subAgentThreadSpawn',
+            'subAgentReview',
+            'subAgentCompact',
+            'subAgentOther',
+          ],
+          ...(cursor && { cursor }),
+        });
+        for (const child of page.data) {
+          if (!child.parentThreadId) continue;
+          const group = children.get(child.parentThreadId) || [];
+          group.push(child);
+          children.set(child.parentThreadId, group);
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    const threads = new Map([[id, thread]]);
+    for (const [parent] of threads)
+      for (const child of children.get(parent) || [])
+        if (!threads.has(child.id)) threads.set(child.id, child);
+    return {
+      files: [...new Set([...threads.values()].map((item) => item.path).filter(Boolean))].map(
+        (path) => ({ path, copy: true }),
+      ),
+      state: { thread, descendants: [...threads.keys()].filter((key) => key !== id) },
+    };
+  }
+  deleteSession(id) {
+    return this.request('thread/delete', { threadId: id });
   }
   interrupt(id, turnId) {
     return this.request('turn/interrupt', { threadId: id, turnId });

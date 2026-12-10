@@ -1,3 +1,4 @@
+import { manageSessions } from '../session-actions.js';
 import { t, errorText } from '../i18n/index.js';
 import { html } from '../../vendor/preact-htm.mjs';
 import {
@@ -26,7 +27,17 @@ export const panels = () => [
   ['quota', 'quota', t('quota')],
   ['info', 'info', t('info')],
 ];
-function SessionMenu({ target, pinned, pending, claude }) {
+function SessionMenu({
+  target,
+  pinned,
+  pending,
+  claude,
+  capability,
+  archived,
+  active,
+  offline,
+  readOnly,
+}) {
   return html`<${Menu} id="session" label=${t('moreActions')} placement="down">
     ${panels().map(
       ([id, icon, title]) =>
@@ -64,6 +75,20 @@ function SessionMenu({ target, pinned, pending, claude }) {
       label=${t('copyToANewSession')}
       onClick=${() => openNewSession({ restore: true })}
     />`}
+    ${capability?.archive &&
+    html`
+      <${MenuSeparator} />
+      <${MenuItem}
+        label=${t(archived ? 'unarchiveSession' : 'archiveSession')}
+        disabled=${offline || readOnly}
+        onClick=${() => manageSessions(archived ? 'unarchive' : 'archive', [target])}
+      />
+      <${MenuItem}
+        label=${t(capability.deleteSession ? 'deleteSession' : 'deleteUnsupported')}
+        disabled=${offline || readOnly || active || !capability.deleteSession}
+        onClick=${() => manageSessions('delete', [target])}
+      />
+    `}
   <//>`;
 }
 export function Session() {
@@ -148,6 +173,11 @@ export function Session() {
         pinned=${pinned}
         pending=${pending}
         claude=${capability?.backend === 'claude'}
+        capability=${capability}
+        archived=${thread?.archived ?? row?.archived}
+        active=${isActive(state)}
+        offline=${offline}
+        readOnly=${thread?.readOnly}
       />
     </header>
     <${Timeline}

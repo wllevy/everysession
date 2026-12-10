@@ -351,7 +351,12 @@ export async function action(
     check();
   });
   if (!quiet) toast(t('actionCompleted'));
-  if (target.session) void loadLive(target);
+  if (method === 'delete') {
+    const views = { ...state.views };
+    delete views[targetKey(target)];
+    setState({ views });
+    if (targetKey(state.route) === targetKey(target)) location.hash = '#/';
+  } else if (target.session) void loadLive(target);
   void syncIndex();
   return result;
 }

@@ -1,4 +1,10 @@
 export default {
+  executionNotAllowed: '权限档位 {mode} 不可用或超过此后端的配置上限。',
+  sessionControlsUnsupported: '请升级此设备的连接器，以管理会话权限和归档。',
+  sessionReadOnly: '此会话为只读。',
+  sessionDeleteUnsupported: '此后端不支持删除该会话。',
+  sessionDeleteActive: '删除前请先完成或停止此会话运行和排队中的任务。',
+  sessionDeleted: '此会话已经删除。',
   absoluteProjectPath: '请输入项目的绝对路径。',
   acpError: 'ACP 错误',
   acpTimeout: 'ACP 请求 {method} 超时。',

@@ -27,6 +27,9 @@ export function threadMeta(t) {
     readOnly: t.readOnly || undefined,
     canSteer: t.canSteer,
     managed: t.managed,
+    execution: t.execution,
+    runningExecution: t.runningExecution,
+    archived: t.archived,
     openInTerminal: t.openInTerminal || undefined,
     backgroundTasks: t.backgroundTasks?.length ? t.backgroundTasks.slice(0, 10) : undefined,
     context: t.context || undefined,
@@ -44,6 +47,8 @@ export function indexRow(t) {
     model: meta.model ?? null,
     effort: meta.reasoningEffort ?? null,
     managed: meta.managed ?? null,
+    execution: meta.execution ?? null,
+    archived: !!meta.archived,
     attention: meta.status.activeFlags.includes('waitingOnUserInput')
       ? 'input'
       : meta.status.activeFlags.includes('waitingOnApproval')

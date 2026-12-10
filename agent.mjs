@@ -9,6 +9,7 @@ import WebSocket from 'ws';
 import { createChanges } from './shared/throttle.mjs';
 import { loadBackend } from './backends/load.mjs';
 import { Journal } from './connector/journal.mjs';
+import { pruneTrash } from './connector/session-controls.mjs';
 import { IndexMonitor } from './connector/monitor.mjs';
 import { createProxyControl } from './connector/proxy.mjs';
 import { createBridge } from './connector/bridge.mjs';
@@ -30,8 +31,11 @@ export async function startConnector(
   const journal = new Journal(config.dataDir, transmit);
   const backends = new Map();
   const proxy = makeProxy({ hubUrl: config.url, backends });
-  for (const entry of config.backends)
-    backends.set(entry.id, await backendLoader(proxy.backend(entry), config.dataDir));
+  for (const entry of config.backends) {
+    const backend = await backendLoader(proxy.backend(entry), config.dataDir);
+    backend.configureControls(config.dataDir);
+    backends.set(entry.id, backend);
+  }
   await Promise.all([...backends.values()].map((backend) => backend.initialize?.()));
   const monitor = new IndexMonitor(backends, transmit, change);
   const bridge = createBridge({
@@ -72,7 +76,11 @@ export async function startConnector(
     },
     queue: (b, a) => journal.queue(b.id, a.session),
     // Accepted into the journal; the queue submits it when the session allows.
-    send: (_b, _a, id) => ({ queued: true, id }),
+    send: (b, a, id) => {
+      if (a.execution !== undefined) b.validateExecution(a.execution);
+      if (b.controls.get(a.session).deleted) throw appError('sessionDeleted');
+      return { queued: true, id };
+    },
     cancel: (b, a) => journal.cancel(b.id, a.id),
     stop: (b, a) => {
       journal.cancelQueued(b.id, a.session);
@@ -84,7 +92,24 @@ export async function startConnector(
         effort: a.effort,
         ...(Object.hasOwn(a, 'serviceTier') ? { serviceTier: a.serviceTier } : {}),
       }),
-    create: (b, a, id) => b.create(a, id),
+    create: async (b, a, id) => {
+      const result = await b.createSession(a, id);
+      const session = result.id || result.thread?.id;
+      if (session) void monitor.push(b, session);
+      return result;
+    },
+    permission: async (b, a) => {
+      await b.changeExecution(a.session, a.execution);
+      return { row: await b.row(a.session) };
+    },
+    archive: async (b, a) => ({ row: await b.archiveSession(a.session, true) }),
+    unarchive: async (b, a) => ({ row: await b.archiveSession(a.session, false) }),
+    delete: async (b, a) => {
+      if (journal.sends(b.id).some((r) => r.args.session === a.session))
+        throw appError('sessionDeleteActive');
+      await b.deleteSession(a.session);
+      return { removed: [a.session] };
+    },
     respond: (b, a) => b.respond(a.session, a.actionId, a.answer),
     compact: (b, a) => b.compact(a.session),
     locate: (b, a) => b.locate(a.session, a.path),
@@ -99,10 +124,16 @@ export async function startConnector(
     'create',
     'respond',
     'compact',
+    'permission',
+    'archive',
+    'unarchive',
+    'delete',
     'writeFile',
   ]);
   async function execute(backend, method, args, id) {
     if (!Object.hasOwn(methods, method)) throw appError('actionUnknown');
+    if (args.session && method !== 'delete' && backend.controls.get(args.session).deleted)
+      throw appError('sessionDeleted');
     return methods[method](backend, args, id);
   }
   async function request(m) {
@@ -209,12 +240,15 @@ export async function startConnector(
               backend.decorate(snap.thread).status.type === 'active' ||
               snap.turns[0]?.status === 'inProgress';
             // Native input joins the running turn; other backends wait for the next turn.
-            if (running && !backend.canSendWhileRunning(r.args.session)) continue;
+            if (
+              running &&
+              (r.args.execution !== undefined || !backend.canSendWhileRunning(r.args.session))
+            )
+              continue;
             r.state = 'sending';
             journal.save();
             try {
-              if (!running) await backend.client.prepare(r.args.session);
-              const turn = await backend.client.send(
+              const turn = await backend.send(
                 r.args.session,
                 r.args.text,
                 r.id,
@@ -223,7 +257,10 @@ export async function startConnector(
                   ...f,
                   mime: typeof f.mime === 'string' ? f.mime : 'application/octet-stream',
                 })),
+                r.args.execution,
+                running,
               );
+              if (r.args.execution !== undefined) void monitor.push(backend, r.args.session);
               r.turnId = turn.id;
               r.state = 'started';
             } catch (e) {
@@ -308,11 +345,17 @@ export async function startConnector(
   }
   connect();
   const timer = setInterval(() => void tick(), 3000);
+  const cleanTrash = () =>
+    pruneTrash(config.dataDir).catch((e) => console.error('EverySession trash:', e.message));
+  void cleanTrash();
+  const trashTimer = setInterval(cleanTrash, 3600000);
+  trashTimer.unref();
   journal.save();
   async function shutdown() {
     if (closing) return;
     closing = true;
     clearInterval(timer);
+    clearInterval(trashTimer);
     change.close();
     monitor.close();
     bridge.close();

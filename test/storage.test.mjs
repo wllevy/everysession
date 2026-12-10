@@ -121,7 +121,7 @@ test('schema migration keeps rows, derives state and resets noisy unread markers
     assert.equal(rows.finished.unread, true);
     assert.equal(rows.stale.unread, false);
     assert.equal(rows.asking.state, 'input');
-    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 2);
+    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 3);
     assert.equal(s.viewedAll().length, 1);
     assert.equal(s.sessions().filter((r) => r.unread).length, 0);
   } finally {

@@ -16,8 +16,11 @@ export function createSessions({ store, devices, emit, browsers }) {
     last = new Map(),
     timers = new Map(),
     liveSlots = new Map(),
-    reads = new Map();
+    reads = new Map(),
+    deleted = new Map();
   const key = (d, b) => JSON.stringify([d, b]);
+  const sessionKey = (d, b, id) => JSON.stringify([d, b, id]);
+  const present = (d, b, row) => !deleted.has(sessionKey(d, b, row.id));
   const publish = (delta) => {
     if (delta.rows.length || delta.removed.length)
       emit('index', delta.rows.length + delta.removed.length > 200 ? { reload: true } : delta);
@@ -31,7 +34,14 @@ export function createSessions({ store, devices, emit, browsers }) {
       if (!peer) return;
       const result = await devices.rpc(device, backend, 'index');
       if (devices.peers.get(device) !== peer) return;
-      publish(store.saveSessions(device, backend, result.rows, result.complete));
+      publish(
+        store.saveSessions(
+          device,
+          backend,
+          result.rows.filter((row) => present(device, backend, row)),
+          result.complete,
+        ),
+      );
     })()
       .catch((e) => console.error('EverySession index:', device, backend, e.message))
       .finally(() => refreshes.delete(k));
@@ -89,6 +99,7 @@ export function createSessions({ store, devices, emit, browsers }) {
     const cacheKey = JSON.stringify([device, backend, method, args]);
     try {
       const result = await devices.rpc(device, backend, method, args);
+      if (deleted.has(sessionKey(device, backend, args.session))) throw appError('sessionDeleted');
       const data = method === 'live' ? projectLive(result) : result;
       const value = { data, syncedAt: Date.now() };
       if (method === 'live') {
@@ -110,6 +121,7 @@ export function createSessions({ store, devices, emit, browsers }) {
       }
       return { ...(method === 'live' ? withState(value) : value), cached: false };
     } catch (e) {
+      if (e.code === 'sessionDeleted') throw e;
       const cached = liveSlots.get(cacheKey)?.result || store.get(cacheKey);
       if (cached)
         return {
@@ -121,6 +133,7 @@ export function createSessions({ store, devices, emit, browsers }) {
     }
   }
   async function read(device, backend, method, args) {
+    if (deleted.has(sessionKey(device, backend, args.session))) throw appError('sessionDeleted');
     const cacheKey = JSON.stringify([device, backend, method, args]);
     let pending = reads.get(cacheKey);
     if (!pending) {
@@ -152,6 +165,7 @@ export function createSessions({ store, devices, emit, browsers }) {
     }
   }
   const timer = setInterval(() => {
+    for (const [id, until] of deleted) if (Date.now() >= until) deleted.delete(id);
     for (const [d, p] of devices.peers)
       for (const b of p.info.backends) {
         if (Date.now() - (last.get(key(d, b.id)) || 0) >= 300000) void refresh(d, b.id);
@@ -162,8 +176,28 @@ export function createSessions({ store, devices, emit, browsers }) {
     refresh,
     schedule,
     read,
-    push(device, backend, rows) {
-      publish(store.saveSessions(device, backend, rows, false));
+    push(device, backend, rows, removed = []) {
+      for (const id of removed) {
+        // Protect against index and live reads that were already on the wire.
+        deleted.set(sessionKey(device, backend, id), Date.now() + 5 * 60000);
+        for (const [cacheKey, slot] of liveSlots) {
+          const [d, b, , args] = JSON.parse(cacheKey);
+          if (d === device && b === backend && args.session === id) {
+            clearTimeout(slot.timer);
+            liveSlots.delete(cacheKey);
+          }
+        }
+        store.eraseSessionCache(device, backend, id);
+      }
+      publish(
+        store.saveSessions(
+          device,
+          backend,
+          rows.filter((row) => present(device, backend, row)),
+          false,
+          removed,
+        ),
+      );
     },
     refreshStale(age = 15000) {
       for (const [d, p] of devices.peers)

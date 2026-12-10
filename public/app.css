@@ -2265,3 +2265,65 @@ summary {
     font-size: 15px;
   }
 }
+
+.permission-choice {
+  min-width: 0;
+}
+.permission-chip {
+  cursor: pointer;
+}
+.permission-chip::-webkit-details-marker {
+  display: none;
+}
+.permission-options {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  gap: 2px;
+  width: min(288px, calc(100vw - 16px));
+  max-height: min(50vh, 340px);
+  overflow-y: auto;
+  color: var(--text);
+
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: 0 4px 18px #0003;
+}
+.permission-options:popover-open {
+  display: grid;
+}
+.permission-options button {
+  display: grid;
+  gap: 3px;
+  text-align: start;
+  padding: 7px 9px;
+}
+.permission-options button[aria-pressed='true'] {
+  background: var(--bg-hover);
+}
+.permission-options small {
+  color: var(--text-2);
+}
+.permission-options > small {
+  padding: 4px 9px;
+}
+.permission-chip.danger,
+.permission-options .danger,
+.session-selection .danger {
+  color: var(--danger);
+}
+.session-selection,
+.session-select-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-select-row input {
+  margin-inline-start: 8px;
+}
+.session-select-row .session-row {
+  flex: 1;
+  min-width: 0;
+}

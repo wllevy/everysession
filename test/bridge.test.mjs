@@ -84,6 +84,8 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
       'codex',
       '/work',
       '整理一下',
+      '--permission',
+      'auto-edit',
       '--wait',
       '--timeout',
       '30',
@@ -111,6 +113,8 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
       'send',
       ref,
       '看看附件',
+      '--permission',
+      'ask',
       '--file',
       local,
       '--wait',
@@ -139,6 +143,28 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     assert.equal(shown.code, 0, shown.err);
     assert.match(shown.out, /idle/);
 
+    const shownJson = await cli('show', ref, '--json');
+    assert.equal(JSON.parse(shownJson.out).permission, 'ask');
+    const second = 'test/codex/idle';
+    for (const method of ['archive', 'unarchive']) {
+      const result = await cli(method, ref, second);
+      assert.equal(result.code, 0, result.err);
+      const list = await cli(
+        'sessions',
+        'test',
+        'codex',
+        '--json',
+        ...(method === 'archive' ? ['--archived'] : []),
+      );
+      assert.ok(JSON.parse(list.out).some((row) => row.id === session && row.permission === 'ask'));
+    }
+    assert.equal((await cli('delete', ref, second)).code, 1);
+    const deleted = await cli('delete', ref, second, '--yes');
+    assert.equal(deleted.code, 0, deleted.err);
+    assert.equal(
+      hub.store.sessions('test', 'codex').some((row) => [session, 'idle'].includes(row.id)),
+      false,
+    );
     const missing = await cli('show', 'nosuchsession');
     assert.equal(missing.code, 1);
     assert.match(missing.err, /was not found/);

@@ -1,4 +1,12 @@
 export default {
+  executionNotAllowed:
+    'Permission mode {mode} is unavailable or exceeds this backend’s configured limit.',
+  sessionControlsUnsupported:
+    'Update this device’s connector to manage session permissions or archives.',
+  sessionReadOnly: 'This session is read-only.',
+  sessionDeleteUnsupported: 'This backend does not support deleting this session.',
+  sessionDeleteActive: 'Finish or stop the running and queued work before deleting the session.',
+  sessionDeleted: 'This session was deleted.',
   absoluteProjectPath: 'Enter an absolute project path',
   acpError: 'ACP error.',
   acpTimeout: 'ACP request timed out: {method}.',

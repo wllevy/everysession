@@ -147,7 +147,7 @@ export function installHistoryFallback(client) {
     thread ??= (await request('thread/read', { threadId: id })).thread;
     return { ...thread, turns: await rolloutTurns(thread.path) };
   };
-  client.request = async (method, params = {}) => {
+  client.request = async (method, params = {}, execution) => {
     if (method === 'thread/turns/list') {
       const legacy = params.cursor?.startsWith('sessions-legacy:');
       if (!legacy) {
@@ -171,7 +171,7 @@ export function installHistoryFallback(client) {
     }
     if (method === 'thread/read' && params.includeTurns)
       return { thread: await fullHistory(params.threadId) };
-    return request(method, params);
+    return request(method, params, execution);
   };
   return request;
 }

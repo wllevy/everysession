@@ -21,6 +21,7 @@ const inputMethod = 'item/tool/requestUserInput';
 export class CodexBackend extends Backend {
   constructor(entry, client) {
     super(entry, client, 'codex');
+    this.archived = new Set();
     this.nativeInput = typeof client.request === 'function';
     if (this.nativeInput) {
       this.read = installHistoryFallback(client);
@@ -54,6 +55,9 @@ export class CodexBackend extends Backend {
           .catch(() => {});
       });
       client.on?.('notification', (m) => {
+        if (m.method === 'thread/archived') this.archived.add(m.params.threadId);
+        if (m.method === 'thread/unarchived' || m.method === 'thread/deleted')
+          this.archived.delete(m.params.threadId);
         if (m.method === 'turn/started') this.permissionNotices.delete(m.params.threadId);
         if (m.method === 'serverRequest/resolved') this.requests.delete(String(m.params.requestId));
         if (m.method === 'thread/settings/updated' && own(m.params.threadSettings, 'serviceTier'))
@@ -230,22 +234,44 @@ export class CodexBackend extends Backend {
       ? (await this.client.request('thread/read', { threadId: id })).thread
       : super.readThread(id);
   }
+  controlledThread(thread) {
+    if (!this.client.archiveSession) return super.controlledThread(thread);
+    return super.controlledThread({
+      ...thread,
+      archived: thread.archived ?? this.archived.has(thread.id),
+    });
+  }
+  async archiveSession(id, archived) {
+    const row = await super.archiveSession(id, archived);
+    if (archived) this.archived.add(id);
+    else this.archived.delete(id);
+    return row;
+  }
   async list() {
     if (!this.client.request) return super.list();
     const threads = [];
-    let cursor;
-    do {
-      const page = await this.client.request('thread/list', {
-        limit: 100,
-        sortKey: 'updated_at',
-        sortDirection: 'desc',
-        sourceKinds: ['cli', 'vscode', 'exec', 'appServer'],
-        ...(cursor ? { cursor } : {}),
-      });
-      threads.push(...page.data);
-      cursor = page.nextCursor;
-    } while (cursor);
-    return threads;
+    for (const archived of [false, true]) {
+      let cursor;
+      do {
+        const page = await this.client.request('thread/list', {
+          limit: 100,
+          sortKey: 'updated_at',
+          sortDirection: 'desc',
+          sourceKinds: ['cli', 'vscode', 'exec', 'appServer'],
+          archived,
+          ...(cursor ? { cursor } : {}),
+        });
+        threads.push(...page.data.map((thread) => ({ ...thread, archived })));
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    // Older fixtures and servers may return the same thread in both lists.
+    const byId = new Map();
+    for (const thread of threads) if (!byId.has(thread.id)) byId.set(thread.id, thread);
+    this.archived = new Set(
+      [...byId.values()].filter((thread) => thread.archived).map((thread) => thread.id),
+    );
+    return [...byId.values()];
   }
   // Recently updated threads, for the polling fallback when files cannot be watched.
   async heads() {
@@ -257,6 +283,7 @@ export class CodexBackend extends Backend {
           sortKey,
           sortDirection: 'desc',
           useStateDbOnly: true,
+          archived: false,
         }),
       ),
     );

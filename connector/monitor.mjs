@@ -25,7 +25,11 @@ export class IndexMonitor {
       const notify = (m = {}) => {
         const session = m.params?.threadId || m.params?.thread?.id;
         change(b.id, { session });
-        if (m.method === 'thread/started' && m.params?.thread && b.client.shared)
+        if (m.method === 'thread/deleted' && session)
+          this.transmit({ type: 'index', backend: b.id, rows: [], removed: [session] });
+        else if (['thread/archived', 'thread/unarchived'].includes(m.method) && session)
+          void this.push(b, session);
+        else if (m.method === 'thread/started' && m.params?.thread && b.client.shared)
           void this.push(b, session, m.params.thread);
         else if (session) b.monitor?.changed(session);
         else if (b.monitor) void b.monitor.poll();
@@ -70,7 +74,8 @@ export class IndexMonitor {
     try {
       do {
         this.again.delete(key);
-        this.transmit({ type: 'index', backend: b.id, rows: [await b.row(id, thread)] });
+        const row = await b.row(id, thread);
+        if (row) this.transmit({ type: 'index', backend: b.id, rows: [row] });
         this.change(b.id, { session: id, pushed: true });
         thread = undefined;
       } while (this.again.has(key));

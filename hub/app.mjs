@@ -177,9 +177,19 @@ export function createHub(config, deps = {}) {
       if (path === '/api/action' && req.method === 'POST') {
         const input = await body(req);
         if (
-          !['send', 'stop', 'settings', 'create', 'respond', 'compact', 'cancel'].includes(
-            input.method,
-          )
+          ![
+            'send',
+            'stop',
+            'settings',
+            'create',
+            'respond',
+            'compact',
+            'cancel',
+            'permission',
+            'archive',
+            'unarchive',
+            'delete',
+          ].includes(input.method)
         )
           throw appError('actionUnknown');
         if (!config.devices[input.device]) throw appError('deviceUnknown');
@@ -217,6 +227,24 @@ export function createHub(config, deps = {}) {
           throw appError(input.method === 'stop' ? 'stopOffline' : 'actionOffline');
         if (input.method === 'send' && !input.args?.text?.trim() && !input.args?.files?.length)
           throw appError('promptRequired');
+        const backendInfo = devices
+          .status()
+          .find((d) => d.id === input.device)
+          ?.backends.find((b) => b.id === input.backend);
+        const execution =
+          input.method === 'create' ? input.args?.settings?.execution : input.args?.execution;
+        if (
+          input.method === 'permission' ||
+          (['send', 'create'].includes(input.method) && execution !== undefined)
+        ) {
+          if (!backendInfo?.executionOptions) throw appError('sessionControlsUnsupported');
+          if (!backendInfo.executionOptions.includes(execution))
+            throw appError('executionNotAllowed', { mode: execution });
+        }
+        if (['archive', 'unarchive'].includes(input.method) && !backendInfo?.archive)
+          throw appError('sessionControlsUnsupported');
+        if (input.method === 'delete' && !backendInfo?.deleteSession)
+          throw appError('sessionDeleteUnsupported');
         store.job({ ...input, id, args: input.args || {} });
         devices.task(id);
         void devices
@@ -325,7 +353,7 @@ export function createHub(config, deps = {}) {
     onChange: (d, m) => {
       if (!devices.peers.get(d)?.info.push?.includes('index')) sessions.schedule(d, m.backend);
     },
-    onIndex: (d, b, rows) => sessions.push(d, b, rows),
+    onIndex: (d, b, rows, removed) => sessions.push(d, b, rows, removed),
     onBridge: bridge,
   });
   sessions = createSessions({ store, devices, emit, browsers });

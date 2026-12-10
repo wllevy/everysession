@@ -113,6 +113,7 @@ export class ClaudeCli extends EventEmitter {
     super();
     this.id = entry.id;
     this.yolo = entry.execution === 'yolo';
+    this.execution = entry.execution || 'default';
     this.configDir = home(entry.configDir) || join(homedir(), '.claude');
     this.executable =
       home(entry.executable) ||
@@ -527,7 +528,9 @@ export class ClaudeCli extends EventEmitter {
   // Starts the session's process if needed; a running process takes the
   // message into its input, where the CLI folds it into the current turn or
   // runs it next.
-  async send(id, text, inputId, files = []) {
+  async send(id, text, inputId, files = [], execution = this.execution) {
+    if (execution === null && this.state.sessions[id]?.created) execution = this.execution;
+    const permissionMode = execution === 'auto-edit' ? 'acceptEdits' : 'default';
     if (this.closed) throw outcome(appError('connectorStopping'), 'retryable');
     let proc = this.live.get(id);
     if (!proc && liveProcesses(this.configDir).get(id)?.busy)
@@ -571,12 +574,13 @@ export class ClaudeCli extends EventEmitter {
           ? { resume: local.forkFrom, forkSession: true, sessionId: id }
           : { sessionId: id };
       const created = new SessionProcess(this, id);
+      created.execution = execution || 'default';
       const { query } = await this.sdk();
       try {
         created.start(query, {
           ...(await this.options(cwd)),
           ...continuation,
-          permissionMode: 'default',
+          ...(execution && { permissionMode }),
           ...(local.model ? { model: local.model } : {}),
           ...(local.effort ? { effort: local.effort } : {}),
           canUseTool: (name, input, context) =>
@@ -591,15 +595,20 @@ export class ClaudeCli extends EventEmitter {
       this.state.sessions[id] = local;
       this.save();
     }
+    if (execution && !proc.busy && proc.execution !== execution) {
+      const previousMode = proc.execution === 'auto-edit' ? 'acceptEdits' : 'default';
+      if (previousMode !== permissionMode) await proc.query.setPermissionMode(permissionMode);
+      proc.execution = execution;
+    }
     proc.send(turn, content);
     proc.notify('turn/started');
     return { ...turn };
   }
   // The CLI's own /compact, run as a turn of the session.
-  async compact(id) {
+  async compact(id, execution) {
     if (this.status(id).type === 'active')
       throw outcome(appError('compactWhileRunning'), 'rejected');
-    const turn = await this.send(id, '/compact', randomUUID());
+    const turn = await this.send(id, '/compact', randomUUID(), [], execution);
     return { turnId: turn.id };
   }
   // Explicit questions remain interactive in both modes.
@@ -607,7 +616,7 @@ export class ClaudeCli extends EventEmitter {
     if (this.closed || proc.closing || signal?.aborted)
       return { behavior: 'deny', message: appError('taskStopped').message };
     if (name !== 'AskUserQuestion')
-      return this.yolo
+      return (proc.execution ?? this.execution) === 'yolo'
         ? { behavior: 'allow', updatedInput: input }
         : { behavior: 'deny', message: approvalNeeded().message };
     const questions = (input.questions || []).map((q, i) => ({
@@ -656,6 +665,24 @@ export class ClaudeCli extends EventEmitter {
   async interrupt(id, turnId) {
     const proc = this.live.get(id);
     if (proc?.turns.some((t) => t.id === turnId)) await proc.interrupt();
+  }
+  async deletionPlan(id) {
+    const proc = this.live.get(id);
+    if (proc?.busy || liveProcesses(this.configDir).get(id)?.busy)
+      throw appError('sessionDeleteActive');
+    if (proc) await proc.close();
+    const files = (await this.files()).filter((file) => file.id === id);
+    return {
+      files,
+      state: this.state.sessions[id],
+    };
+  }
+  deleteSession(id) {
+    delete this.state.sessions[id];
+    for (const [request, session] of Object.entries(this.state.requests))
+      if (session === id) delete this.state.requests[request];
+    this.summaries.delete(id);
+    this.save();
   }
   async readFile(_id, path, maxBytes) {
     const handle = await open(path, 'r');

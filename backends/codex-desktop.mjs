@@ -181,28 +181,29 @@ export class CodexDesktopClient extends CodexClient {
       (this.states.has(id) && desktopTurns(this.states.get(id).state)[0]?.status === 'inProgress')
     );
   }
-  async prepare(id) {
-    if (!(await this.ownerForWrite(id))) await super.prepare(id);
+  async prepare(id, preservePolicy = false) {
+    if (!(await this.ownerForWrite(id))) await super.prepare(id, preservePolicy);
   }
-  async send(id, text, inputId, files = []) {
+  async send(id, text, inputId, files = [], execution = this.yolo || null) {
     let owner;
     try {
       owner = await this.ownerForWrite(id);
     } catch (error) {
       throw error.outcome ? error : outcome(error, 'retryable');
     }
-    if (!owner) return super.send(id, text, inputId, files);
+    if (!owner) return super.send(id, text, inputId, files, execution);
     const input = this.turnInput(id, text, inputId, files);
-    const policy = this.yolo
-      ? { useAppServerPermissionDefault: false, usePermissionSelection: false }
-      : {};
+    const policy =
+      execution != null
+        ? { useAppServerPermissionDefault: false, usePermissionSelection: false }
+        : {};
     const result = await this.desktop.request(
       owner,
       'thread-follower-start-turn',
       {
         conversationId: id,
         turnStart: {
-          request: this.yolo ? codexExecutionParams('turn/start', input, true) : input,
+          request: codexExecutionParams('turn/start', input, execution),
           context: { inheritThreadSettings: true, ...policy },
         },
       },

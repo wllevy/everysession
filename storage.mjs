@@ -143,6 +143,13 @@ export class Storage {
         PRAGMA user_version=2;
         COMMIT;`);
     }
+    if (version < 3) {
+      this.db.exec(`BEGIN;
+        ALTER TABLE sessions ADD COLUMN execution TEXT;
+        ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version=3;
+        COMMIT;`);
+    }
   }
   // Clients holding an index older than the epoch must reload it in full.
   resetIndexEpoch() {
@@ -232,6 +239,23 @@ export class Storage {
       try {
         unlinkSync(join(this.cacheDir, old.value));
       } catch {}
+  }
+  eraseSessionCache(device, backend, session) {
+    for (const row of this.db.prepare('SELECT key,value FROM cache').all()) {
+      let parts;
+      try {
+        parts = JSON.parse(row.key);
+      } catch {
+        continue;
+      }
+      if (
+        Array.isArray(parts) &&
+        parts[0] === device &&
+        parts[1] === backend &&
+        parts[3]?.session === session
+      )
+        this.evict(row);
+    }
   }
   get(key) {
     const r = this.db.prepare('SELECT value FROM cache WHERE key=?').get(key);
@@ -385,6 +409,8 @@ export class Storage {
       updatedAt: r.updatedAt,
       finishedAt: r.finishedAt,
       model: r.model,
+      execution: r.execution,
+      archived: !!r.archived,
       effort: r.effort,
       managed: r.managed === null ? null : !!r.managed,
       unread: r.state === 'idle' && (r.finishedAt || 0) > (r.viewedAt || 0),
@@ -414,7 +440,7 @@ export class Storage {
         .map((r) => ({ ...r })),
     };
   }
-  saveSessions(device, backend, incoming, complete = false) {
+  saveSessions(device, backend, incoming, complete = false, deleted = []) {
     const previous = new Map(
       this.db
         .prepare('SELECT * FROM sessions WHERE device=? AND backend=?')
@@ -430,7 +456,7 @@ export class Storage {
     this.db.exec('BEGIN');
     try {
       const insert = this.db.prepare(
-        'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state,execution,archived) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       );
       for (const r of wanted) {
         const old = previous.get(r.id),
@@ -438,10 +464,18 @@ export class Storage {
           state = sessionState(r);
         const changed =
           !old ||
-          ['title', 'preview', 'cwd', 'updatedAt', 'model', 'effort', 'attention'].some(
-            (k) => (old[k] ?? null) !== (r[k] ?? null),
-          ) ||
+          [
+            'title',
+            'preview',
+            'cwd',
+            'updatedAt',
+            'model',
+            'effort',
+            'attention',
+            'execution',
+          ].some((k) => (old[k] ?? null) !== (r[k] ?? null)) ||
           (old.managed === null ? null : !!old.managed) !== (r.managed ?? null) ||
+          !!old.archived !== !!r.archived ||
           old.status !== r.status.type ||
           old.flags !== flags ||
           !!old.derived !== !!r.status.derived ||
@@ -467,22 +501,22 @@ export class Storage {
           now,
           Number(!!r.status.derived),
           state,
+          r.execution ?? null,
+          Number(!!r.archived),
         );
         rows.push(r.id);
       }
+      const gone = new Set(deleted);
       if (complete) {
         const ids = new Set(wanted.map((r) => r.id));
-        const tombstone = this.db.prepare(
-          'INSERT OR REPLACE INTO session_removals VALUES(?,?,?,?)',
-        );
-        for (const id of previous.keys())
-          if (!ids.has(id)) {
-            this.db
-              .prepare('DELETE FROM sessions WHERE device=? AND backend=? AND id=?')
-              .run(device, backend, id);
-            tombstone.run(device, backend, id, now);
-            removed.push({ device, backend, id });
-          }
+        for (const id of previous.keys()) if (!ids.has(id)) gone.add(id);
+      }
+      const tombstone = this.db.prepare('INSERT OR REPLACE INTO session_removals VALUES(?,?,?,?)');
+      const remove = this.db.prepare('DELETE FROM sessions WHERE device=? AND backend=? AND id=?');
+      for (const id of gone) {
+        remove.run(device, backend, id);
+        tombstone.run(device, backend, id, now);
+        removed.push({ device, backend, id });
       }
       this.db
         .prepare('DELETE FROM session_removals WHERE removedAt<?')

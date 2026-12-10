@@ -1,5 +1,6 @@
+import { manageSessions } from '../session-actions.js';
 import { t } from '../i18n/index.js';
-import { html } from '../../vendor/preact-htm.mjs';
+import { html, useState } from '../../vendor/preact-htm.mjs';
 import {
   useStore,
   getState,
@@ -48,7 +49,7 @@ export function SessionRow({ row, selected, device, showDevice, showProject = tr
     </span>
   </a>`;
 }
-function Group({ group, collapsed, limit, route, devices, showDevice }) {
+function Group({ group, collapsed, limit, route, devices, showDevice, bulk, checked, toggle }) {
   const byId = new Map(devices.map((d) => [d.id, d]));
   const where =
     group.project && showDevice
@@ -67,19 +68,25 @@ function Group({ group, collapsed, limit, route, devices, showDevice }) {
       <span class="group-count">${group.rows.length}</span>
     </button>
     ${!collapsed &&
-    group.rows
-      .slice(0, limit)
-      .map(
-        (r) =>
-          html`<${SessionRow}
-            key=${targetKey(r)}
+    group.rows.slice(0, limit).map(
+      (r) =>
+        html`<div class=${bulk ? 'session-select-row' : ''} key=${targetKey(r)}>
+          ${bulk &&
+          html`<input
+            type="checkbox"
+            aria-label=${r.title}
+            checked=${checked.includes(targetKey(r))}
+            onChange=${() => toggle(r)}
+          />`}
+          <${SessionRow}
             row=${r}
             selected=${targetKey(route) === targetKey(r)}
             device=${byId.get(r.device)}
             showDevice=${showDevice}
             showProject=${!group.project}
-          />`,
-      )}
+          />
+        </div>`,
+    )}
     ${!collapsed &&
     limit < group.rows.length &&
     html`<button
@@ -187,6 +194,34 @@ export function Sidebar() {
     listBy: s.listBy,
     sidebarWidth: s.sidebarWidth,
   }));
+  const [bulk, setBulk] = useState(false),
+    [checked, setChecked] = useState([]),
+    [working, setWorking] = useState(false);
+  const selected = s.rows.filter((r) => checked.includes(targetKey(r)));
+  const supported = (r, method) => {
+    const device = s.devices.find((d) => d.id === r.device);
+    const backend = device?.backends.find((b) => b.id === r.backend);
+    return (
+      device?.online &&
+      (method === 'delete'
+        ? backend?.deleteSession && stateOf(r) === 'idle'
+        : backend?.archive && !!r.archived === !!s.filter.archived)
+    );
+  };
+  const run = async (method) => {
+    setWorking(true);
+    try {
+      if (
+        await manageSessions(
+          method,
+          selected.map((r) => ({ ...r, session: r.id })),
+        )
+      )
+        setChecked([]);
+    } finally {
+      setWorking(false);
+    }
+  };
   const groups = sessionGroups(s),
     total = groups.reduce((n, g) => n + g.rows.length, 0),
     online = s.devices.filter((d) => d.online).length;
@@ -240,6 +275,51 @@ export function Sidebar() {
           : html`<kbd>Ctrl K</kbd>`}
       </label>
       <${FilterChips} devices=${s.devices} filter=${s.filter} />
+      <div class="chip-row session-selection">
+        <button
+          type="button"
+          class="chip"
+          aria-pressed=${!!s.filter.archived}
+          onClick=${() => {
+            setFilter({ archived: !s.filter.archived });
+            setChecked([]);
+          }}
+        >
+          ${t('archivedSessions')}
+        </button>
+        <button
+          type="button"
+          class="chip"
+          aria-pressed=${bulk}
+          onClick=${() => {
+            setBulk(!bulk);
+            setChecked([]);
+          }}
+        >
+          ${t('selectSessions')}
+        </button>
+      </div>
+      ${bulk &&
+      selected.length > 0 &&
+      html`<div class="chip-row session-selection">
+        <span>${t('selectedSessions', { count: selected.length })}</span>
+        <button
+          type="button"
+          class="chip"
+          disabled=${working || !selected.every((r) => supported(r, 'archive'))}
+          onClick=${() => run(s.filter.archived ? 'unarchive' : 'archive')}
+        >
+          ${t(s.filter.archived ? 'unarchiveSession' : 'archiveSession')}
+        </button>
+        <button
+          type="button"
+          class="chip danger"
+          disabled=${working || !selected.every((r) => supported(r, 'delete'))}
+          onClick=${() => run('delete')}
+        >
+          ${t('deleteSession')}
+        </button>
+      </div>`}
     </div>
     <nav class="session-list" aria-label=${t('sessionList')}>
       ${groups.map(
@@ -250,6 +330,14 @@ export function Sidebar() {
             collapsed=${isCollapsed(s, g)}
             limit=${shownRows(s, g)}
             route=${s.route}
+            bulk=${bulk}
+            checked=${checked}
+            toggle=${(r) => {
+              const key = targetKey(r);
+              setChecked((previous) =>
+                previous.includes(key) ? previous.filter((id) => id !== key) : [...previous, key],
+              );
+            }}
             devices=${s.devices}
             showDevice=${!s.filter.device && s.devices.length > 1}
           />`,

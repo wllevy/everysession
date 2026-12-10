@@ -44,16 +44,18 @@ function Section({ title, count, action, children }) {
 export function Inbox() {
   const s = useStore((s) => ({
     rows: s.rows,
+    archived: !!s.filter.archived,
     devices: s.devices,
     tasks: s.tasks,
     pins: s.pins,
     storage: s.storage,
     synced: s.synced,
   }));
-  const groups = groupSessions(s.rows, s.pins, s.tasks),
+  const visible = s.rows.filter((row) => !!row.archived === s.archived);
+  const groups = groupSessions(visible, s.pins, s.tasks),
     needs = groups.find((g) => g.key === 'attention')?.rows || [],
     running = groups.find((g) => g.key === 'running')?.rows || [],
-    finished = s.rows
+    finished = visible
       .filter((r) => r.unread && !needs.includes(r))
       .sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
   const online = s.devices.filter((d) => d.online).length,
@@ -83,61 +85,86 @@ export function Inbox() {
           </button>`,
       )}
     </div>
-    ${quiet && html`<p class="inbox-empty">${t('overviewEmpty')}</p>`}
-    ${needs.length > 0 &&
-    html`<${Section} title=${t('needsAttention')} count=${needs.length}>
-      ${needs.map(
-        (r) =>
-          html`<${InboxRow}
-            key=${targetKey(r)}
-            row=${r}
-            devices=${s.devices}
-            reason=${attentionReason(r, s.tasks)}
-            when=${ago(r.updatedAt)}
-          />`,
-      )}
-    <//>`}
-    ${running.length > 0 &&
-    html`<${Section} title=${t('running2')} count=${running.length}>
-      ${running.map(
-        (r) =>
-          html`<${InboxRow}
-            key=${targetKey(r)}
-            row=${r}
-            devices=${s.devices}
-            reason=${stateLabel(stateOf(r))}
-            when=${t('lastActivity') + ago(r.updatedAt)}
-          />`,
-      )}
-    <//>`}
-    ${finished.length > 0 &&
-    html`<${Section}
-      title=${t('newlyCompleted')}
-      count=${finished.length}
-      action=${html`<button type="button" class="text-button" onClick=${guard(markAllViewed)}>
-        ${t('markAllAsRead')}
-      </button>`}
+    <button
+      type="button"
+      class="chip"
+      aria-pressed=${s.archived}
+      onClick=${() => setFilter({ archived: !s.archived })}
     >
-      ${finished
-        .slice(0, 30)
-        .map(
-          (r) =>
-            html`<${InboxRow}
-              key=${targetKey(r)}
-              row=${r}
-              devices=${s.devices}
-              when=${ago(r.finishedAt || r.updatedAt)}
-            />`,
-        )}
-    <//>`}
-    <footer class="inbox-footer">
-      <span><kbd>Ctrl K</kbd> ${t('search')}</span>
-      <span><kbd>Alt ↑↓</kbd> ${t('switchSession')}</span>
-      <span><kbd>Ctrl Enter</kbd> ${t('send')}</span>
-      <span><kbd>Esc</kbd> ${t('closePanel')}</span>
-      <span class="storage"
-        >${t('hubStorage', { used: bytes(s.storage.used), limit: bytes(s.storage.limit) })}</span
-      >
-    </footer>
+      ${t('archivedSessions')}
+    </button>
+    ${s.archived
+      ? html`<${Section} title=${t('archivedSessions')} count=${visible.length}>
+          ${visible.map(
+            (r) =>
+              html`<${InboxRow}
+                key=${targetKey(r)}
+                row=${r}
+                devices=${s.devices}
+                when=${ago(r.updatedAt)}
+              />`,
+          )}
+        <//>`
+      : html`
+          ${quiet && html`<p class="inbox-empty">${t('overviewEmpty')}</p>`}
+          ${needs.length > 0 &&
+          html`<${Section} title=${t('needsAttention')} count=${needs.length}>
+            ${needs.map(
+              (r) =>
+                html`<${InboxRow}
+                  key=${targetKey(r)}
+                  row=${r}
+                  devices=${s.devices}
+                  reason=${attentionReason(r, s.tasks)}
+                  when=${ago(r.updatedAt)}
+                />`,
+            )}
+          <//>`}
+          ${running.length > 0 &&
+          html`<${Section} title=${t('running2')} count=${running.length}>
+            ${running.map(
+              (r) =>
+                html`<${InboxRow}
+                  key=${targetKey(r)}
+                  row=${r}
+                  devices=${s.devices}
+                  reason=${stateLabel(stateOf(r))}
+                  when=${t('lastActivity') + ago(r.updatedAt)}
+                />`,
+            )}
+          <//>`}
+          ${finished.length > 0 &&
+          html`<${Section}
+            title=${t('newlyCompleted')}
+            count=${finished.length}
+            action=${html`<button type="button" class="text-button" onClick=${guard(markAllViewed)}>
+              ${t('markAllAsRead')}
+            </button>`}
+          >
+            ${finished
+              .slice(0, 30)
+              .map(
+                (r) =>
+                  html`<${InboxRow}
+                    key=${targetKey(r)}
+                    row=${r}
+                    devices=${s.devices}
+                    when=${ago(r.finishedAt || r.updatedAt)}
+                  />`,
+              )}
+          <//>`}
+          <footer class="inbox-footer">
+            <span><kbd>Ctrl K</kbd> ${t('search')}</span>
+            <span><kbd>Alt ↑↓</kbd> ${t('switchSession')}</span>
+            <span><kbd>Ctrl Enter</kbd> ${t('send')}</span>
+            <span><kbd>Esc</kbd> ${t('closePanel')}</span>
+            <span class="storage"
+              >${t('hubStorage', {
+                used: bytes(s.storage.used),
+                limit: bytes(s.storage.limit),
+              })}</span
+            >
+          </footer>
+        `}
   </main>`;
 }

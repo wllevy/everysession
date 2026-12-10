@@ -26,7 +26,16 @@ export function Menu({ id, label, icon = 'more', placement = 'down', className =
   </div>`;
 }
 const close = () => setState({ menu: null });
-export function MenuItem({ icon, label, detail, href, onClick, checked, className = '' }) {
+export function MenuItem({
+  icon,
+  label,
+  detail,
+  href,
+  onClick,
+  checked,
+  disabled,
+  className = '',
+}) {
   const body = html`<span class="menu-icon"
       >${checked !== undefined
         ? checked && html`<${Icon} name="check" size=${16} />`
@@ -41,6 +50,7 @@ export function MenuItem({ icon, label, detail, href, onClick, checked, classNam
         type="button"
         role=${checked !== undefined ? 'menuitemradio' : 'menuitem'}
         aria-checked=${checked}
+        disabled=${disabled}
         class=${'menu-item ' + className}
         onClick=${() => {
           close();

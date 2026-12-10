@@ -1,3 +1,4 @@
+import { allowedExecutions, executions } from '../shared/execution.mjs';
 import { appError } from '../shared/errors.mjs';
 import { CodexBackend } from './codex.mjs';
 import { CodexDesktopClient, windowsCodexCommand } from './codex-desktop.mjs';
@@ -7,8 +8,15 @@ import { AntigravityBackend } from './antigravity.mjs';
 import { cacheModels } from './transport.mjs';
 
 export function loadBackend(entry, dataDir, platform = process.platform) {
-  if (entry.execution !== undefined && !['default', 'yolo'].includes(entry.execution))
+  if (
+    [entry.execution, entry.maxExecution].some(
+      (mode) => mode !== undefined && !executions.includes(mode),
+    )
+  )
     throw appError('invalidExecutionMode', { backend: entry.id });
+  const options = allowedExecutions(entry.maxExecution);
+  if (entry.execution && !options.includes(entry.execution))
+    entry = { ...entry, execution: options.at(-1) };
   const kind = entry.endpoint || 'codex';
   if (kind === 'antigravity') return new AntigravityBackend(entry, dataDir);
   if (kind === 'claude') return new ClaudeBackend(entry, dataDir);

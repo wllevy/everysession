@@ -25,7 +25,7 @@ export class ClaudeBackend extends Backend {
     return true;
   }
   compact(session) {
-    return this.client.compact(session);
+    return this.client.compact(session, this.executionFor(session));
   }
   // The transcript gives the tokens in use, the CLI the model's window. A slow
   // first probe does not hold up the read; a later read shows the window.

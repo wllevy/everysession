@@ -8,6 +8,8 @@ import { appError, errorPayload } from '../shared/errors.mjs';
 // Replays carry no turn IDs or times. Turns are numbered by their position;
 // sends made here record their request ID, time and outcome by position and
 // prompt text, and the CLI's prompt history (history.jsonl) dates the rest.
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
@@ -21,6 +23,7 @@ import { readAntigravityQuota } from './quotas.mjs';
 const outcome = (message, value) =>
   Object.assign(message instanceof Error ? message : Error(message), { outcome: value });
 const home = (path) => (path?.startsWith('~') ? join(homedir(), path.slice(1)) : path);
+const exec = promisify(execFile);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 const approvalProfile = {
@@ -181,24 +184,21 @@ export class AgyClient extends EventEmitter {
     this.appDir = home(entry.appDataDir) || join(homedir(), '.gemini', 'antigravity-cli');
     this.sessionsDir = join(this.appDir, 'conversations');
     this.authMethod = entry.authMethod || 'oauth-personal';
-    this.conn = null;
-    this.starting = null;
+    this.connections = new Map();
+    this.starting = new Map();
     // Replays in progress by agent session ID, collecting their updates.
     this.loading = new Map();
     // Prompts running here, by session ID.
-    this.yolo = entry.execution === 'yolo';
-    if (!this.yolo) {
-      // ACP does not load the top-level CLI's --settings override. Its
-      // CLI profile flag changes settings and logs while retaining native auth.
-      const directory = join(dataDir, `antigravity-${entry.id}-review`);
-      const base = join(homedir(), '.gemini', 'antigravity-cli');
-      this.reviewProfile = relative(base, directory);
-      if (isAbsolute(this.reviewProfile)) throw appError('agyReviewProfilePath');
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      writeFileSync(join(directory, 'settings.json'), JSON.stringify(approvalProfile), {
-        mode: 0o600,
-      });
-    }
+    this.execution = entry.execution || 'default';
+    this.yolo = this.execution === 'yolo';
+    // ACP does not load the top-level CLI's --settings override. Its
+    // CLI profile flag changes settings and logs while retaining native auth.
+    const directory = join(dataDir, `antigravity-${entry.id}-review`);
+    const base = join(homedir(), '.gemini', 'antigravity-cli');
+    this.reviewProfile = relative(base, directory);
+    if (isAbsolute(this.reviewProfile)) throw appError('agyReviewProfilePath');
+    this.reviewDirectory = directory;
+
     this.runs = new Map();
     this.finished = new Map();
     this.cache = new Map();
@@ -233,41 +233,55 @@ export class AgyClient extends EventEmitter {
       if (local.agentId === agentId) return id;
     return agentId;
   }
-  async connection() {
-    if (this.closed) throw outcome(appError('connectorStopping'), 'retryable');
-    if (this.conn) return this.conn;
-    this.starting ??= this.start().finally(() => (this.starting = null));
-    return this.starting;
+  get conn() {
+    return this.connections.get(this.yolo) || null;
   }
-  async start() {
-    const conn = await this.spawn();
+  async connection(fullAccess = this.yolo) {
+    if (this.closed) throw outcome(appError('connectorStopping'), 'retryable');
+    if (this.connections.has(fullAccess)) return this.connections.get(fullAccess);
+    if (!this.starting.has(fullAccess)) {
+      const start = this.start(fullAccess).finally(() => this.starting.delete(fullAccess));
+      this.starting.set(fullAccess, start);
+    }
+    return this.starting.get(fullAccess);
+  }
+  async start(fullAccess) {
+    const conn = await this.spawn(fullAccess);
     if (this.closed) {
       conn.close();
       throw outcome(appError('connectorStopping'), 'retryable');
     }
-    this.conn = conn;
+    this.connections.set(fullAccess, conn);
     return conn;
   }
-  async spawn() {
+  async spawn(fullAccess = this.yolo) {
+    if (fullAccess === false) {
+      mkdirSync(this.reviewDirectory, { recursive: true, mode: 0o700 });
+      writeFileSync(join(this.reviewDirectory, 'settings.json'), JSON.stringify(approvalProfile), {
+        mode: 0o600,
+      });
+    }
     const [command, ...prefix] = this.command;
     const conn = new AcpConnection({
       command,
       args: [
         ...prefix,
         'acp',
-        ...(this.yolo
+        ...(fullAccess === true
           ? ['--dangerously-skip-permissions']
-          : ['--cli_dir_name', this.reviewProfile]),
+          : fullAccess === false
+            ? ['--cli_dir_name', this.reviewProfile]
+            : []),
       ],
       env: this.env,
       cwd: homedir(),
-      onRequest: (method, params) => this.agentRequest(method, params),
+      onRequest: (method, params) => this.agentRequest(method, params, fullAccess),
     });
     // Session ID → the conversation file as this process last loaded or ran it.
     conn.held = new Map();
     conn.on('notification', (method, params) => this.update(method, params));
     conn.on('exit', (error) => {
-      if (this.conn === conn) this.conn = null;
+      if (this.connections.get(fullAccess) === conn) this.connections.delete(fullAccess);
       this.spares.delete(conn);
       for (const [id, run] of this.runs)
         if (run.conn === conn) this.finish(id, run, 'failed', error.message);
@@ -290,16 +304,16 @@ export class AgyClient extends EventEmitter {
   // added since. The process for a conversation is therefore the main one,
   // unless the main one holds an older copy; then it is replaced while idle,
   // or a one-off process serves this read or prompt.
-  async connectionFor(id) {
-    const conn = await this.connection();
+  async connectionFor(id, fullAccess = this.yolo) {
+    const conn = await this.connection(fullAccess);
     const held = conn.held.get(id);
     if (held === undefined || held === this.stamp(id)) return conn;
     if (!this.runs.size && !this.loading.size) {
-      this.conn = null;
+      this.connections.delete(fullAccess);
       conn.close();
-      return this.connection();
+      return this.connection(fullAccess);
     }
-    const spare = await this.spawn();
+    const spare = await this.spawn(fullAccess);
     this.spares.add(spare);
     return spare;
   }
@@ -310,7 +324,7 @@ export class AgyClient extends EventEmitter {
   hold(id, conn) {
     conn.held.set(id, this.stamp(id));
   }
-  agentRequest(method, params) {
+  agentRequest(method, params, fullAccess = this.yolo) {
     if (method !== 'session/request_permission')
       throw appError('agentRequestUnsupported', { method });
     const allow = params.options?.find((option) => option.kind === 'allow_once');
@@ -320,7 +334,7 @@ export class AgyClient extends EventEmitter {
         ? { outcome: 'selected', optionId: option.optionId }
         : { outcome: 'cancelled' },
     });
-    if (this.yolo)
+    if (fullAccess)
       return outcomeFor(allow || params.options?.find((option) => option.kind === 'allow_always'));
     const session = this.localId(params.sessionId);
     const run = this.runs.get(session);
@@ -640,7 +654,7 @@ export class AgyClient extends EventEmitter {
     const path = resolve(home(cwd) || '');
     if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isDirectory())
       throw appError('projectPathRequired');
-    const conn = await this.connection();
+    const conn = await this.connection((settings.execution ?? this.execution) === 'yolo');
     const r = await conn.call('session/new', { cwd: path, mcpServers: [] });
     this.remember(r);
     this.state.sessions[r.sessionId] = {
@@ -663,7 +677,9 @@ export class AgyClient extends EventEmitter {
   }
   // Loads the conversation fresh, applies this session's settings and starts
   // one prompt; the result arrives through the prompt's response.
-  async send(id, text, inputId, files = []) {
+  async send(id, text, inputId, files = [], execution = this.execution) {
+    if (execution === null && this.state.sessions[id]?.created) execution = this.execution;
+    const fullAccess = execution === null ? null : execution === 'yolo';
     if (this.runs.has(id)) throw outcome(appError('previousTurnActive'), 'retryable');
     const content = [
       {
@@ -683,7 +699,10 @@ export class AgyClient extends EventEmitter {
       });
     return this.lock(id, async () => {
       const local = (this.state.sessions[id] ??= {});
-      const conn = local.started === false ? await this.connection() : await this.connectionFor(id);
+      const conn =
+        local.started === false
+          ? await this.connection(fullAccess)
+          : await this.connectionFor(id, fullAccess);
       let index = 0;
       if (local.started === false) {
         // Created in an earlier agent process: it ended before the first prompt.
@@ -698,8 +717,11 @@ export class AgyClient extends EventEmitter {
       }
       const agentId = this.agentId(id);
       try {
-        if (!this.yolo)
-          await conn.call('session/set_mode', { sessionId: agentId, modeId: 'default' });
+        if (fullAccess === false)
+          await conn.call('session/set_mode', {
+            sessionId: agentId,
+            modeId: execution === 'auto-edit' ? 'accept-edits' : 'default',
+          });
         if (local.model)
           await conn.call('session/set_config_option', {
             sessionId: agentId,
@@ -782,9 +804,9 @@ export class AgyClient extends EventEmitter {
     this.notify('turn/completed', id);
   }
   // The agent's own /compact, run as a turn of the session.
-  async compact(id) {
+  async compact(id, execution) {
     if (this.runs.has(id)) throw outcome(appError('compactWhileRunning'), 'rejected');
-    const turn = await this.send(id, '/compact', randomUUID());
+    const turn = await this.send(id, '/compact', randomUUID(), [], execution);
     return { turnId: turn.id };
   }
   async interrupt(id, turnId) {
@@ -793,6 +815,63 @@ export class AgyClient extends EventEmitter {
       run.conn.notify('session/cancel', { sessionId: run.agentId });
       for (const approval of run.approvals.values()) approval.finish();
     }
+  }
+  async deletionPlan(id) {
+    if (this.runs.has(id)) throw appError('sessionDeleteActive');
+    const nativeId = this.agentId(id);
+    if (!/^[\w-]+$/.test(nativeId)) throw appError('sessionDeleteUnsupported');
+    if (this.open?.id === id) {
+      await this.open.conn.call('session/close', { sessionId: nativeId });
+      this.open = null;
+    }
+    const path = join(this.sessionsDir, nativeId + '.db');
+    const files = ['', '-wal', '-shm', '-journal'].map((suffix) => ({
+      path: path + suffix,
+      copy: false,
+    }));
+    const native =
+      existsSync(path) &&
+      this.appDir === join(homedir(), '.gemini', 'antigravity-cli') &&
+      (await this.supportsNativeDelete());
+    for (const file of files) file.copy = !!native;
+    return { files, state: { nativeId, record: this.state.sessions[id], native } };
+  }
+  async supportsNativeDelete() {
+    const [program, ...prefix] = this.command;
+    this.nativeDelete ??= exec(program, [...prefix, 'conversations', 'clean', '--help'], {
+      env: this.env,
+      timeout: 4000,
+      windowsHide: true,
+    }).then(
+      ({ stdout, stderr }) => (stdout + stderr).includes('--yes'),
+      () => false,
+    );
+    return this.nativeDelete;
+  }
+  async deleteSession(id, plan) {
+    if (plan.state.native) {
+      const [program, ...prefix] = this.command;
+      await exec(program, [...prefix, 'conversations', 'clean', '--yes', plan.state.nativeId], {
+        env: this.env,
+        timeout: 12000,
+        windowsHide: true,
+      }).catch((error) => {
+        throw outcome(error, 'uncertain');
+      });
+      if (existsSync(plan.files[0].path))
+        throw outcome(appError('sessionDeleteUnsupported'), 'uncertain');
+    }
+    for (const conn of this.connections.values()) conn.held.delete(id);
+    delete this.state.sessions[id];
+    for (const [request, session] of Object.entries(this.state.requests))
+      if (session === id) delete this.state.requests[request];
+    this.cache.delete(id);
+    this.meta.delete(id);
+    this.contexts.delete(id);
+    this.listedIds?.delete(id);
+    for (const [turn, finished] of this.finished)
+      if (finished.session === id) this.finished.delete(turn);
+    this.save();
   }
   async readFile(_id, path, maxBytes) {
     const handle = await open(path, 'r');
@@ -811,7 +890,7 @@ export class AgyClient extends EventEmitter {
   }
   async close() {
     this.closed = true;
-    this.conn?.close();
+    for (const conn of this.connections.values()) conn.close();
     for (const spare of this.spares) spare.close();
   }
 }
@@ -830,13 +909,13 @@ export class AntigravityBackend extends Backend {
     return { ...super.capability, serviceTier: false };
   }
   get canRespond() {
-    return !this.yolo;
+    return true;
   }
   get canCompact() {
     return true;
   }
   compact(session) {
-    return this.client.compact(session);
+    return this.client.compact(session, this.executionFor(session));
   }
   // Index pushes follow every write of a conversation; they need its list entry,
   // not a replay of the whole conversation.

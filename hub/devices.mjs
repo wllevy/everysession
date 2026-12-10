@@ -50,6 +50,11 @@ export function createDevices({
       peer.ws.send(JSON.stringify({ type: 'request', id, backend, method, args }));
     });
   };
+  function applySessionResult(job, result) {
+    if (!['permission', 'archive', 'unarchive', 'delete'].includes(job.method)) return;
+    if (result?.row) onIndex(job.device, job.backend, [result.row], []);
+    else if (result?.removed) onIndex(job.device, job.backend, [], result.removed);
+  }
   async function dispatch(job) {
     if (!peers.has(job.device) || store.findJob(job.id)?.state !== 'queued') return;
     store.update(job.id, 'sending');
@@ -62,6 +67,7 @@ export function createDevices({
         { ...job.args, session: job.session },
         job.id,
       );
+      applySessionResult(job, result);
       store.update(job.id, 'done', result);
     } catch (e) {
       const uncertain = ['deviceTimeout', 'deviceDisconnected', 'hubRestarting'].includes(e.code);
@@ -123,6 +129,7 @@ export function createDevices({
             // Arrived after the hub stopped waiting: it settles the uncertain task.
             const j = store.findJob(m.id);
             if (j?.device === id && j.state === 'uncertain') {
+              if (!m.error) applySessionResult(j, m.result);
               store.update(j.id, m.error ? 'error' : 'done', m.error ? errorPayload(m) : m.result);
               task(j.id);
             }
@@ -146,13 +153,14 @@ export function createDevices({
             for (const e of m.entries || []) {
               const j = store.findJob(e.id);
               if (j?.device === id && j.state === 'uncertain') {
+                applySessionResult(j, e.result);
                 store.update(j.id, 'done', e.result);
                 task(j.id);
               }
             }
           } else if (m.type === 'index' && peer.info.push?.includes('index')) {
             if (peer.info.backends.some((b) => b.id === m.backend) && Array.isArray(m.rows))
-              onIndex(id, m.backend, m.rows);
+              onIndex(id, m.backend, m.rows, Array.isArray(m.removed) ? m.removed : []);
           } else if (m.type === 'bridge' && onBridge) {
             // A hub API call made by a program on that device (agent-bridge).
             void onBridge(id, m).then((r) =>

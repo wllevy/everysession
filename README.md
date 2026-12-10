@@ -21,6 +21,7 @@ It does not replace the agents, and your agent logins and API keys stay on each 
 
 ## What you get
 
+- Choose per-session permissions, and archive or delete sessions individually or from a selection.
 - **One inbox for all devices.** Sessions from every machine, grouped by time or project. Approvals, questions and running turns sit at the top.
 - **Continue anywhere.** Read the full history with commands and file changes, then send a follow-up, add to a running turn, stop it, compact it, or change model, effort and speed.
 - **Terminal sessions included.** Sessions you started in a terminal show up too. Codex sessions on the shared app-server daemon can be controlled live from the web.
@@ -64,7 +65,7 @@ Windows works for the connector. Codex there uses the same shared daemon. Sessio
 
 We recommend accessing the Hub only from [your private network](docs/setup.md#reach-a-hub-on-a-private-network).
 
-One Hub password lets its holder run code on every connected device as the connector's user. Serve it over HTTPS only, use a long random password and a separate token per device, and read [SECURITY.md](SECURITY.md). With the default `execution: "default"`, agents still ask before running commands or editing files, and you answer from the browser.
+One Hub password lets its holder run code on every connected device as the connector's user. Serve it over HTTPS only, use a long random password and a separate token per device, and read [SECURITY.md](SECURITY.md). Web users can choose Full access for a session unless the device sets a lower `maxExecution`. See [session permissions](docs/setup.md#session-permissions).
 
 ## "Why does this exist?"
 

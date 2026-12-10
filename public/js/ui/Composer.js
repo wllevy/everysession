@@ -1,7 +1,8 @@
+import { Permission } from './Permission.js';
 import { t } from '../i18n/index.js';
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.mjs';
 import { upload } from '../api.js';
-import { action, guard, saved, persist } from '../store.js';
+import { action, guard, toast, saved, persist } from '../store.js';
 import { routeTo, targetKey } from '../router.js';
 import { Icon, IconButton } from '../icons.js';
 import { effortLabel, speedLabel, contextUsage } from '../settings.js';
@@ -182,6 +183,17 @@ export function Composer({ target, thread, online, running, nativeInput, pending
           >
             <span>${model || t('modelSettings')}</span><${Icon} name="down" size=${14} />
           </a>
+          <${Permission}
+            capability=${capability}
+            value=${thread?.execution}
+            activeValue=${thread?.runningExecution}
+            running=${running}
+            disabled=${!online || !thread}
+            onChange=${guard(async (execution) => {
+              await action(target, 'permission', { execution }, undefined, { quiet: true });
+              if (running) toast(t('permissionNextTurn'));
+            })}
+          />
           ${context &&
           html`<a
             class=${'context-chip' + (context.high ? ' high' : '')}

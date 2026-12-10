@@ -25,6 +25,8 @@ export class Codex extends EventEmitter {
     this.device = device;
     this.copy = demoCopy(language).codex;
     this.files = new Map();
+    this.deleted = new Set();
+    this.archived = new Set();
     this.overrides = new Map();
     this.rollouts = process.env.EVERYSESSION_DEV_SESSIONS;
     if (this.rollouts) {
@@ -76,7 +78,7 @@ export class Codex extends EventEmitter {
         managed: i !== 4,
         ...this.overrides.get(id),
       };
-    });
+    }).filter((thread) => !this.deleted.has(thread.id));
   }
   turns(id) {
     const { running, history, prompt, answer, failedPrompt, failedReply, failure } = this.copy;
@@ -170,7 +172,15 @@ export class Codex extends EventEmitter {
   }
   async request(method, args) {
     if (method === 'config/read') return { config: { service_tier: 'priority' } };
-    if (method === 'thread/list') return { data: await this.list() };
+    if (method === 'thread/list') {
+      const data = await this.list();
+      return {
+        data:
+          args.archived == null
+            ? data
+            : data.filter((thread) => this.archived.has(thread.id) === args.archived),
+      };
+    }
     if (method === 'thread/read') {
       const thread = (await this.list()).find((t) => t.id === args.threadId);
       if (!thread) throw Error('Unknown demo session');
@@ -233,6 +243,16 @@ export class Codex extends EventEmitter {
       this.emit('notification', { params: { threadId: session } });
     }, 4000).unref();
     return this.sent.turn;
+  }
+  archiveSession(id, archived) {
+    if (archived) this.archived.add(id);
+    else this.archived.delete(id);
+  }
+  deletionPlan(id) {
+    return { state: { id } };
+  }
+  deleteSession(id) {
+    this.deleted.add(id);
   }
   async interrupt() {
     if (this.sent) this.sent.turn.status = 'interrupted';
