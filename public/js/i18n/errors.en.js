@@ -142,4 +142,11 @@ export default {
   turnFinished: 'The turn has finished.',
   turnLost: 'The turn could not be found. Check the session to verify the result.',
   turnStoppedByUser: 'The user stopped the task.',
+  codexDaemonSocketMissing:
+    'The Codex daemon socket was not found at {path}. Check CODEX_HOME and socketPath.',
+  codexDaemonStartFailed:
+    'Codex daemon start failed ({status}). Run codex app-server daemon start on the device for details.',
+  codexDaemonConnectFailed: 'Could not connect to the Codex daemon socket at {path}.',
+  codexTransportUnsupported: 'Unsupported Codex transport: {transport}.',
+  codexOriginClient: 'Handle this request in the client that started the turn.',
 };

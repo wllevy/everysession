@@ -1,9 +1,10 @@
 import { appError } from '../shared/errors.mjs';
 export const approvalNeeded = () => appError('approvalRequired');
 
-export function codexExecutionParams(method, params, yolo) {
+export function codexExecutionParams(method, params, yolo, shared = false) {
   if (!['thread/start', 'thread/resume', 'thread/fork', 'turn/start'].includes(method))
     return params;
+  if (shared && !yolo && method !== 'thread/start' && method !== 'thread/fork') return params;
   const { permissions, ...rest } = params;
   const policy = yolo
     ? { approvalPolicy: 'never' }

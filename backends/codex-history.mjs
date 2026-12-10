@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 
 export const unsupportedHistory = (error) =>
   !error.uncertain &&
-  /list_turns is not supported|no rollout found|ephemeral threads do not support includeTurns|method not found|unknown method/i.test(
+  /list_turns is not supported|no rollout found|ephemeral threads do not support|method not found|unknown method/i.test(
     error.message,
   );
 export const own = (object, key) => Object.prototype.hasOwnProperty.call(object || {}, key);

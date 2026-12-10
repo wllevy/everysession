@@ -333,4 +333,5 @@ export default {
   weekly: 'Weekly',
   workingDirectory: 'Working directory',
   youAdded: 'You added',
+  codexOriginClient: 'Handle this request in the client that started the turn.',
 };

@@ -138,4 +138,11 @@ export default {
   turnFinished: '本轮已结束',
   turnLost: '会话里找不到这一轮，请查看会话确认结果',
   turnStoppedByUser: '用户停止了任务',
+  codexDaemonSocketMissing:
+    '在 {path} 找不到 Codex 守护进程套接字。请检查 CODEX_HOME 和 socketPath。',
+  codexDaemonStartFailed:
+    'Codex 守护进程启动失败（{status}）。请在设备上运行 codex app-server daemon start 查看详情。',
+  codexDaemonConnectFailed: '无法连接 {path} 上的 Codex 守护进程。',
+  codexTransportUnsupported: '不支持 Codex 传输方式 {transport}。',
+  codexOriginClient: '请在发起这一轮的客户端里处理。',
 };

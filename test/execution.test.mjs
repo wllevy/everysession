@@ -18,6 +18,7 @@ test('stdio Codex lists, reads and submits using safe defaults unless explicitly
     const backend = loadBackend(
       {
         id: 'local-codex',
+        transport: 'stdio',
         command: [process.execPath, fixture('codex-server.mjs')],
         env: { EVERYSESSION_FAKE_CODEX_LOG: log },
         execution,

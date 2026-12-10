@@ -12,7 +12,10 @@ export function loadBackend(entry, dataDir) {
   if (kind === 'antigravity') return new AntigravityBackend(entry, dataDir);
   if (kind === 'claude') return new ClaudeBackend(entry, dataDir);
   if (kind !== 'codex') throw appError('backendUnsupported', { backend: kind });
-  const client = new CodexClient(entry);
+  const transport = entry.transport ?? (process.platform === 'win32' ? 'stdio' : 'daemon');
+  if (!['daemon', 'stdio'].includes(transport))
+    throw appError('codexTransportUnsupported', { transport });
+  const client = new CodexClient({ ...entry, transport });
   cacheModels(client);
   return new CodexBackend(entry, client);
 }

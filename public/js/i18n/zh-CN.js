@@ -327,4 +327,5 @@ export default {
   weekly: '每周',
   workingDirectory: '工作目录',
   youAdded: '你补充',
+  codexOriginClient: '请在发起这一轮的客户端里处理。',
 };

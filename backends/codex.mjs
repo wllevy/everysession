@@ -35,16 +35,27 @@ export class CodexBackend extends Backend {
           this.requests.set(String(m.id), m);
           return;
         }
+        if (!client.ownsRequest?.(m.params || {}) && client.shared) {
+          if (m.params?.threadId)
+            this.permissionNotices.set(
+              m.params.threadId,
+              errorPayload(appError('codexOriginClient')),
+            );
+          return;
+        }
         if (m.params?.threadId)
           this.permissionNotices.set(m.params.threadId, errorPayload(approvalNeeded()));
         void client
-          .reply({ id: m.id, error: { code: -32601, message: approvalNeeded().message } })
+          .reply(
+            { id: m.id, error: { code: -32601, message: approvalNeeded().message } },
+            m.channel,
+          )
           .catch(() => {});
       });
       client.on?.('notification', (m) => {
         if (m.method === 'turn/started') this.permissionNotices.delete(m.params.threadId);
         if (m.method === 'serverRequest/resolved') this.requests.delete(String(m.params.requestId));
-        if (m.method === 'thread/settings/updated')
+        if (m.method === 'thread/settings/updated' && own(m.params.threadSettings, 'serviceTier'))
           this.tiers.set(m.params.threadId, normalizeTier(m.params.threadSettings.serviceTier));
         if (m.method === 'turn/completed')
           for (const [key, p] of this.requests)
@@ -74,7 +85,9 @@ export class CodexBackend extends Backend {
     const snap = await this.client.snapshot(id, options);
     if (!this.nativeInput) return snap;
     const { thread } = await this.read('thread/read', { threadId: id });
-    const persisted = await this.readTier(thread.path);
+    const persisted = this.client.serviceTiers?.has(id)
+      ? normalizeTier(this.client.serviceTiers.get(id))
+      : await this.readTier(thread.path);
     if (persisted !== undefined || this.tiers.has(id)) {
       snap.thread.serviceTier = this.tiers.has(id) ? this.tiers.get(id) : persisted;
       if (persisted !== undefined && this.tiers.get(id) === persisted) this.tiers.delete(id);
@@ -105,6 +118,16 @@ export class CodexBackend extends Backend {
                 !p.params.availableDecisions || p.params.availableDecisions.includes('accept'),
             };
     }
+    if (p) this.permissionNotices.delete(id);
+    if (!snap.pendingAction) {
+      const flags = snap.thread.status.activeFlags || [];
+      const kind = flags.includes('waitingOnUserInput')
+        ? 'input'
+        : flags.includes('waitingOnApproval')
+          ? 'approval'
+          : null;
+      if (kind) snap.pendingAction = { kind, originClientOnly: true };
+    }
     return snap;
   }
   canSendWhileRunning(session) {
@@ -112,6 +135,7 @@ export class CodexBackend extends Backend {
   }
   async interruptRunning(session) {
     if (!this.client.running) return super.interruptRunning(session);
+    if (this.client.shared) await this.snapshot(session);
     const turn = this.client.running.get(session);
     if (!turn) {
       if ((await this.liveSnapshot(session)).thread.status.type === 'active')
@@ -244,7 +268,7 @@ export class CodexBackend extends Backend {
         throw rejected(approvalNeeded());
       result = { decision };
     }
-    await this.client.reply({ id: p.id, result });
+    await this.client.reply({ id: p.id, result }, p.channel);
     this.requests.delete(String(actionId));
     return { ok: true };
   }

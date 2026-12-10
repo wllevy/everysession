@@ -6,6 +6,11 @@ export function Pending({ target, action: pending, capability, kind }) {
   const [answer, setAnswer] = useState(''),
     [answers, setAnswers] = useState({}),
     [busy, setBusy] = useState(false);
+  if (pending?.originClientOnly)
+    return html`<section class="pending-card">
+      <strong>${t(pending.kind === 'input' ? 'awaitingYourAnswer' : 'awaitingApproval')}</strong>
+      <p>${t('codexOriginClient')}</p>
+    </section>`;
   if (pending?.questions?.length && capability?.respond)
     return html`<section class="pending-card">
       <strong

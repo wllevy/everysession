@@ -1,0 +1,163 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocketServer } from 'ws';
+import { CodexClient } from '../backends/codex-client.mjs';
+import { CodexBackend } from '../backends/codex.mjs';
+
+const turn = { id: 'active-turn', status: 'inProgress', items: [] };
+const thread = (id, activeFlags = ['waitingOnUserInput']) => ({
+  id,
+  cwd: '/tmp',
+  model: 'test',
+  status: { type: 'active', activeFlags },
+});
+const question = (id) => ({
+  method: 'item/tool/requestUserInput',
+  id: 91,
+  params: { threadId: id, turnId: turn.id, questions: [{ id: 'choice', question: 'Choose' }] },
+});
+
+test(
+  'daemon attaches to a loaded thread without changing policy, obeys delivered requests and uses the origin fallback',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'everysession-ws-'));
+    const socketPath = join(dir, 'server.sock');
+    const server = createServer();
+    const ws = new WebSocketServer({ server });
+    let connections = 0;
+    const calls = [];
+    const replies = [];
+    let active;
+    ws.on('connection', (socket) => {
+      connections += 1;
+      active = socket;
+      socket.on('message', (raw) => {
+        const req = JSON.parse(raw);
+        calls.push(req);
+        const { id, method, params } = req;
+        const send = (message) => socket.send(JSON.stringify(message));
+        if (!method) {
+          replies.push(req);
+          return;
+        }
+        if (id === undefined) return;
+        const t = thread(
+          params?.threadId,
+          params?.threadId === 'origin' ? ['waitingOnApproval'] : undefined,
+        );
+        switch (method) {
+          case 'thread/read':
+            return send({ id, result: { thread: t } });
+          case 'thread/turns/list':
+            return send({ id, result: { data: [turn] } });
+          case 'thread/items/list':
+            return send({ id, result: { data: [] } });
+          case 'thread/resume':
+            send({ id, result: { thread: t, serviceTier: 'priority' } });
+            return params.threadId === 'foreign' && send(question(params.threadId));
+          case 'config/read':
+            return send({ id, result: { config: {} } });
+          case 'turn/steer':
+            return send({ id, result: { turnId: turn.id } });
+          case 'silent/write':
+            return;
+          case 'drop/write':
+            return socket.terminate();
+          default:
+            return send({ id, result: {} });
+        }
+      });
+    });
+    server.listen(socketPath);
+    await once(server, 'listening');
+    const entry = { id: 'codex', transport: 'daemon', socketPath, daemonAutoStart: false };
+    const client = new CodexClient(entry, { timeout: 150, reconnectDelay: 25 });
+    const backend = new CodexBackend(entry, client);
+    try {
+      assert.equal((await backend.live('origin')).pendingAction.originClientOnly, true);
+      assert.equal((await backend.live('foreign')).pendingAction.questions[0].id, 'choice');
+      const resumes = calls.filter((m) => m.method === 'thread/resume');
+      assert.ok(resumes.every((m) => !('approvalPolicy' in m.params) && !('sandbox' in m.params)));
+      assert.equal((await backend.live('foreign')).thread.serviceTier, 'priority');
+      assert.equal((await client.send('foreign', 'steer', 'input')).id, turn.id);
+      assert.equal((await backend.interruptRunning('foreign')).interrupted, true);
+      await backend.respond('foreign', '91', { choice: 'A' });
+      await client.request('sentinel');
+      assert.deepEqual(replies[0], { id: 91, result: { answers: { choice: { answers: ['A'] } } } });
+
+      const resolved = once(client, 'notification');
+      active.send(JSON.stringify(question('foreign')));
+      active.send(
+        JSON.stringify({
+          method: 'serverRequest/resolved',
+          params: { threadId: 'foreign', requestId: 91 },
+        }),
+      );
+      await resolved;
+      assert.equal((await backend.snapshot('foreign')).pendingAction.originClientOnly, true);
+
+      await assert.rejects(client.request('silent/write'), {
+        outcome: 'uncertain',
+        code: 'codexTimeout',
+      });
+      await assert.rejects(client.request('drop/write'), {
+        outcome: 'uncertain',
+        code: 'codexDisconnected',
+      });
+      for (let i = 0; i < 30 && connections < 2; i++) await delay(10);
+      assert.equal(connections, 2);
+      await client.request('sentinel');
+      assert.equal(calls.filter((m) => m.method === 'silent/write').length, 1);
+      assert.equal(calls.filter((m) => m.method === 'drop/write').length, 1);
+    } finally {
+      await client.close();
+      await new Promise((resolve) => ws.close(resolve));
+      await new Promise((resolve) => server.close(resolve));
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test('daemon startup uses the configured backends environment and reports failures without exposing output', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'everysession-daemon-start-'));
+  try {
+    const socketPath = join(dir, 'missing.sock');
+    const launch = join(dir, 'launch.mjs'),
+      log = join(dir, 'launch.json');
+    await writeFile(
+      launch,
+      "import { writeFileSync } from 'node:fs'; writeFileSync(process.env.LOG, JSON.stringify([process.argv.slice(2), process.env.HTTPS_PROXY])); process.exit(7);",
+    );
+    const entry = {
+      transport: 'daemon',
+      socketPath,
+      command: [process.execPath, launch],
+      env: { LOG: log, HTTPS_PROXY: 'http://127.0.0.1:28990' },
+    };
+    const client = new CodexClient(entry);
+    const readonly = new CodexClient({ ...entry, daemonAutoStart: false });
+    try {
+      await assert.rejects(readonly.request('thread/list'), { code: 'codexDaemonSocketMissing' });
+      await assert.rejects(client.request('thread/list'), {
+        code: 'codexDaemonStartFailed',
+        params: { status: 7 },
+      });
+      assert.deepEqual(JSON.parse(await readFile(log, 'utf8')), [
+        ['app-server', 'daemon', 'start'],
+        'http://127.0.0.1:28990',
+      ]);
+    } finally {
+      await client.close();
+      await readonly.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

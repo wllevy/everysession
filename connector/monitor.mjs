@@ -25,7 +25,9 @@ export class IndexMonitor {
       const notify = (m = {}) => {
         const session = m.params?.threadId || m.params?.thread?.id;
         change(b.id, { session });
-        if (session) b.monitor?.changed(session);
+        if (m.method === 'thread/started' && m.params?.thread && b.client.shared)
+          void this.push(b, session, m.params.thread);
+        else if (session) b.monitor?.changed(session);
         else if (b.monitor) void b.monitor.poll();
       };
       b.client.on?.('notification', notify);
