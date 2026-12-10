@@ -1,0 +1,13 @@
+[Unit]
+Description=EverySession hub
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/everysession/app
+ExecStart=/usr/bin/env node server.mjs
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+[Install]
+WantedBy=default.target

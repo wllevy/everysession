@@ -1,0 +1,179 @@
+import { indexRow, projectLive } from '../shared/project.mjs';
+import { sessionState } from '../public/js/session-state.js';
+// Live snapshots carry the same canonical state as index rows, including cached ones.
+function withState(value) {
+  const data = value.data;
+  if (!data?.thread) return value;
+  const state = sessionState({
+    ...data.thread,
+    pendingAction: data.pendingAction,
+    turns: data.turns,
+  });
+  return { ...value, data: { ...data, thread: { ...data.thread, state } } };
+}
+export function createSessions({ store, devices, emit, browsers }) {
+  const refreshes = new Map(),
+    last = new Map(),
+    timers = new Map(),
+    liveSlots = new Map(),
+    reads = new Map();
+  const key = (d, b) => JSON.stringify([d, b]);
+  const publish = (delta) => {
+    if (delta.rows.length || delta.removed.length)
+      emit('index', delta.rows.length + delta.removed.length > 200 ? { reload: true } : delta);
+  };
+  async function refresh(device, backend) {
+    const k = key(device, backend);
+    if (refreshes.has(k)) return refreshes.get(k);
+    last.set(k, Date.now());
+    const run = (async () => {
+      const peer = devices.peers.get(device);
+      if (!peer) return;
+      const result = await devices.rpc(device, backend, 'index');
+      if (devices.peers.get(device) !== peer) return;
+      publish(store.saveSessions(device, backend, result.rows, result.complete));
+    })()
+      .catch((e) => console.error('EverySession index:', device, backend, e.message))
+      .finally(() => refreshes.delete(k));
+    refreshes.set(k, run);
+    return run;
+  }
+  function schedule(device, backend) {
+    const k = key(device, backend);
+    if (timers.has(k)) return;
+    timers.set(
+      k,
+      setTimeout(
+        () => {
+          timers.delete(k);
+          void refresh(device, backend);
+        },
+        Math.max(3000, 10000 - (Date.now() - (last.get(k) || 0))),
+      ),
+    );
+  }
+  function cacheLive(cacheKey, result) {
+    let slot = liveSlots.get(cacheKey);
+    const text = JSON.stringify(result.data);
+    if (slot?.text === text) {
+      slot.result = result;
+      return;
+    }
+    if (!slot) {
+      slot = { written: 0 };
+      liveSlots.set(cacheKey, slot);
+    }
+    slot.text = text;
+    slot.result = result;
+    const urgent = result.data.pendingAction || result.data.thread.status.type !== 'active';
+    const flush = () => {
+      clearTimeout(slot.timer);
+      slot.timer = null;
+      try {
+        store.put(cacheKey, slot.result);
+        slot.written = Date.now();
+      } catch (e) {
+        console.error('EverySession live cache:', e.message);
+      }
+    };
+    if (urgent || Date.now() - slot.written >= 30000) flush();
+    else if (!slot.timer) slot.timer = setTimeout(flush, 30000 - (Date.now() - slot.written));
+    // Bound memory independently of the durable LRU cache.
+    if (liveSlots.size > 64) {
+      const oldest = liveSlots.keys().next().value;
+      clearTimeout(liveSlots.get(oldest).timer);
+      liveSlots.delete(oldest);
+    }
+  }
+  async function readFresh(device, backend, method, args) {
+    const cacheKey = JSON.stringify([device, backend, method, args]);
+    try {
+      const result = await devices.rpc(device, backend, method, args);
+      const data = method === 'live' ? projectLive(result) : result;
+      const value = { data, syncedAt: Date.now() };
+      if (method === 'live') {
+        publish(
+          store.saveSessions(device, backend, [
+            {
+              ...indexRow(data.thread),
+              ...(data.pendingAction
+                ? { attention: data.pendingAction.kind === 'input' ? 'input' : 'approval' }
+                : {}),
+            },
+          ]),
+        );
+        cacheLive(cacheKey, value);
+      } else {
+        try {
+          store.put(cacheKey, value);
+        } catch {}
+      }
+      return { ...(method === 'live' ? withState(value) : value), cached: false };
+    } catch (e) {
+      const cached = liveSlots.get(cacheKey)?.result || store.get(cacheKey);
+      if (cached)
+        return {
+          ...(method === 'live' ? withState(cached) : cached),
+          cached: true,
+          notice: e.message,
+        };
+      throw e;
+    }
+  }
+  async function read(device, backend, method, args) {
+    const cacheKey = JSON.stringify([device, backend, method, args]);
+    let pending = reads.get(cacheKey);
+    if (!pending) {
+      pending = { deferred: false };
+      pending.promise = readFresh(device, backend, method, args)
+        .then((value) => {
+          if (pending.deferred && !value.cached)
+            emit('read', { device, backend, method, args, value });
+          return value;
+        })
+        .finally(() => reads.delete(cacheKey));
+      reads.set(cacheKey, pending);
+    }
+    const cached = liveSlots.get(cacheKey)?.result || store.get(cacheKey);
+    if (!cached || !['live', 'history'].includes(method)) return pending.promise;
+    let timeout;
+    try {
+      return await Promise.race([
+        pending.promise,
+        new Promise((resolve) => {
+          timeout = setTimeout(() => {
+            pending.deferred = true;
+            resolve({ ...(method === 'live' ? withState(cached) : cached), cached: true });
+          }, 1000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const timer = setInterval(() => {
+    for (const [d, p] of devices.peers)
+      for (const b of p.info.backends) {
+        if (Date.now() - (last.get(key(d, b.id)) || 0) >= 300000) void refresh(d, b.id);
+      }
+  }, 10000);
+  timer.unref();
+  return {
+    refresh,
+    schedule,
+    read,
+    push(device, backend, rows) {
+      publish(store.saveSessions(device, backend, rows, false));
+    },
+    refreshStale(age = 15000) {
+      for (const [d, p] of devices.peers)
+        for (const b of p.info.backends)
+          if (Date.now() - (last.get(key(d, b.id)) || 0) > age) void refresh(d, b.id);
+    },
+    close() {
+      clearInterval(timer);
+      for (const t of timers.values()) clearTimeout(t);
+      for (const s of liveSlots.values()) clearTimeout(s.timer);
+    },
+  };
+}

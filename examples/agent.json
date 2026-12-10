@@ -1,0 +1,28 @@
+{
+  "id": "workstation",
+  "url": "wss://sessions.example.com/agent",
+  "token": "replace-with-a-random-device-token",
+  "backends": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "endpoint": "codex",
+      "execution": "default",
+      "command": ["codex"]
+    },
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "endpoint": "claude",
+      "execution": "default",
+      "executable": "/path/to/claude"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "endpoint": "antigravity",
+      "execution": "default",
+      "command": ["agy"]
+    }
+  ]
+}

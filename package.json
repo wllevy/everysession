@@ -1,0 +1,24 @@
+{
+  "name": "everysession",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "agent": "node agent.mjs",
+    "dev": "node dev/run.mjs",
+    "test": "node --import ./test/setup.mjs --test test/*.test.mjs",
+    "format": "npx --yes prettier@3.6.2 --write .",
+    "format:check": "npx --yes prettier@3.6.2 --check ."
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.310",
+    "ws": "8.23.2"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "Apache-2.0",
+  "bin": {
+    "everysession-bridge": "scripts/agent-bridge.mjs"
+  }
+}

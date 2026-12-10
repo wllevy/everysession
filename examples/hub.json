@@ -1,0 +1,13 @@
+{
+  "origin": "https://sessions.example.com",
+  "port": 18449,
+  "secureCookie": true,
+  "trustProxy": true,
+  "password": "replace-with-a-strong-unique-password",
+  "devices": {
+    "workstation": {
+      "name": "Workstation",
+      "token": "replace-with-a-random-device-token"
+    }
+  }
+}

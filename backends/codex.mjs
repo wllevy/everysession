@@ -1,0 +1,258 @@
+import { appError, errorPayload } from '../shared/errors.mjs';
+import { projectItem } from '../shared/project.mjs';
+import { Backend } from './base.mjs';
+import {
+  installHistoryFallback,
+  rolloutSettingsReader,
+  normalizeTier,
+  own,
+  unsupportedHistory,
+} from './codex-history.mjs';
+import { approvalNeeded } from './transport.mjs';
+import { codexQuota } from './quotas.mjs';
+const rejected = (message) =>
+  Object.assign(message instanceof Error ? message : Error(message), { outcome: 'rejected' });
+const approvalMethods = {
+  'item/commandExecution/requestApproval': 'pendingCommandApproval',
+  'item/fileChange/requestApproval': 'pendingFileApproval',
+};
+const inputMethod = 'item/tool/requestUserInput';
+
+export class CodexBackend extends Backend {
+  constructor(entry, client) {
+    super(entry, client, 'codex');
+    this.nativeInput = typeof client.request === 'function';
+    if (this.nativeInput) {
+      this.read = installHistoryFallback(client);
+      this.readTier = rolloutSettingsReader();
+      // Pending requests from this connector’s app-server.
+      this.requests = new Map();
+      this.permissionNotices = new Map();
+      // Speed changes made here that the rollout file has not recorded yet.
+      this.tiers = new Map();
+      client.on?.('serverRequest', (m) => {
+        if (m.method === inputMethod || Object.hasOwn(approvalMethods, m.method)) {
+          this.requests.set(String(m.id), m);
+          return;
+        }
+        if (m.params?.threadId)
+          this.permissionNotices.set(m.params.threadId, errorPayload(approvalNeeded()));
+        void client
+          .reply({ id: m.id, error: { code: -32601, message: approvalNeeded().message } })
+          .catch(() => {});
+      });
+      client.on?.('notification', (m) => {
+        if (m.method === 'turn/started') this.permissionNotices.delete(m.params.threadId);
+        if (m.method === 'serverRequest/resolved') this.requests.delete(String(m.params.requestId));
+        if (m.method === 'thread/settings/updated')
+          this.tiers.set(m.params.threadId, normalizeTier(m.params.threadSettings.serviceTier));
+        if (m.method === 'turn/completed')
+          for (const [key, p] of this.requests)
+            if (p.params.threadId === m.params.threadId && p.params.turnId === m.params.turn?.id)
+              this.requests.delete(key);
+      });
+      client.on?.('disconnected', () => {
+        this.requests.clear();
+        this.permissionNotices.clear();
+        this.tiers.clear();
+      });
+    }
+  }
+  get canRespond() {
+    return this.nativeInput || !!this.client.respond;
+  }
+  get canCompact() {
+    return this.nativeInput;
+  }
+  get canReadQuota() {
+    return this.nativeInput;
+  }
+  async quota() {
+    return codexQuota(await this.client.request('account/rateLimits/read', {}));
+  }
+  async snapshot(id, options) {
+    const snap = await this.client.snapshot(id, options);
+    if (!this.nativeInput) return snap;
+    const { thread } = await this.read('thread/read', { threadId: id });
+    const persisted = await this.readTier(thread.path);
+    if (persisted !== undefined || this.tiers.has(id)) {
+      snap.thread.serviceTier = this.tiers.has(id) ? this.tiers.get(id) : persisted;
+      if (persisted !== undefined && this.tiers.get(id) === persisted) this.tiers.delete(id);
+      snap.thread.serviceTierSource = 'session';
+    } else {
+      const config = await this.read('config/read', { cwd: thread.cwd });
+      snap.thread.serviceTier = normalizeTier(config.config?.service_tier ?? null);
+      snap.thread.serviceTierSource = 'default';
+    }
+    snap.permissionNotice = this.permissionNotices.get(id);
+    const p = [...this.requests.values()].find((p) => p.params.threadId === id);
+    if (p) {
+      snap.pendingAction =
+        p.method === inputMethod
+          ? {
+              id: String(p.id),
+              kind: 'input',
+              titleKey: 'awaitingYourAnswer',
+              questions: p.params.questions,
+              isBlocking: p.params.isBlocking !== false,
+            }
+          : {
+              id: String(p.id),
+              kind: 'approval',
+              titleKey: approvalMethods[p.method],
+              text: [p.params.command, p.params.cwd, p.params.reason].filter(Boolean).join('\n'),
+              canApprove:
+                !p.params.availableDecisions || p.params.availableDecisions.includes('accept'),
+            };
+    }
+    return snap;
+  }
+  canSendWhileRunning(session) {
+    return this.client.running?.has(session) ?? this.nativeInput;
+  }
+  async interruptRunning(session) {
+    if (!this.client.running) return super.interruptRunning(session);
+    const turn = this.client.running.get(session);
+    if (!turn) {
+      if ((await this.liveSnapshot(session)).thread.status.type === 'active')
+        throw rejected(appError('codexExternalTurn'));
+      return { interrupted: false };
+    }
+    await this.client.interrupt(session, turn);
+    return { interrupted: true };
+  }
+  async items(session, turnId, cursor) {
+    try {
+      const page = await super.items(session, turnId, cursor);
+      if (page.entries.length || page.nextCursor || cursor) return page;
+    } catch (error) {
+      if (!unsupportedHistory(error) || cursor) throw error;
+    }
+    const { thread } = await this.client.request('thread/read', {
+      threadId: session,
+      includeTurns: true,
+    });
+    const turn = thread.turns?.find((item) => item.id === turnId);
+    return {
+      entries: (turn?.items || [])
+        .slice(-30)
+        .reverse()
+        .map((item) => ({
+          turnId,
+          item: projectItem(item, true),
+        })),
+      nextCursor: null,
+    };
+  }
+  async liveSnapshot(session) {
+    const snap = await super.liveSnapshot(session);
+    snap.thread.context = this.monitor?.context(session) || undefined;
+    return snap;
+  }
+  async readThread(id) {
+    return this.client.request
+      ? (await this.client.request('thread/read', { threadId: id })).thread
+      : super.readThread(id);
+  }
+  async list() {
+    if (!this.client.request) return super.list();
+    const threads = [];
+    let cursor;
+    do {
+      const page = await this.client.request('thread/list', {
+        limit: 100,
+        sortKey: 'updated_at',
+        sortDirection: 'desc',
+        sourceKinds: ['cli', 'vscode', 'exec', 'appServer'],
+        ...(cursor ? { cursor } : {}),
+      });
+      threads.push(...page.data);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return threads;
+  }
+  // Recently updated threads, for the polling fallback when files cannot be watched.
+  async heads() {
+    if (!this.client.request) return this.client.list();
+    const pages = await Promise.all(
+      ['updated_at', 'recency_at'].map((sortKey) =>
+        this.client.request('thread/list', {
+          limit: 20,
+          sortKey,
+          sortDirection: 'desc',
+          useStateDbOnly: true,
+        }),
+      ),
+    );
+    return pages.flatMap((p) => p.data.slice(0, 20));
+  }
+  async settings(id, patch) {
+    if (!this.nativeInput) return this.client.updateSettings(id, patch);
+    if (own(patch, 'serviceTier')) {
+      const models = await this.client.models(id);
+      const { thread } = await this.read('thread/read', { threadId: id });
+      const model = models.find((m) => m.model === (patch.model || thread.model));
+      const tiers =
+        model?.serviceTiers?.map((t) => t.id) ||
+        (model?.additionalSpeedTiers || []).map(normalizeTier);
+      if (
+        patch.serviceTier !== null &&
+        patch.serviceTier !== 'default' &&
+        !tiers.includes(patch.serviceTier)
+      )
+        throw appError('speedUnsupported');
+    }
+    await this.client.updateSettings(id, patch);
+    if (own(patch, 'serviceTier')) this.tiers.set(id, patch.serviceTier);
+    return (await this.snapshot(id)).thread;
+  }
+  async create(args, id) {
+    const result = await super.create(args, id);
+    if (this.nativeInput && own(args.settings, 'serviceTier'))
+      await this.settings(result.id || result.thread?.id, {
+        serviceTier: args.settings.serviceTier,
+      });
+    return result;
+  }
+  async respond(id, actionId, answer) {
+    if (!this.nativeInput) return super.respond(id, actionId, answer);
+    const p = this.requests.get(String(actionId));
+    if (!p || p.params.threadId !== id) {
+      if (this.client.respond) return this.client.respond(id, actionId, answer);
+      throw rejected(appError('approvalResolved'));
+    }
+    let result;
+    if (p.method === inputMethod) {
+      const answers = {};
+      for (const q of p.params.questions) {
+        const value =
+          typeof answer === 'string' && p.params.questions.length === 1 ? answer : answer?.[q.id];
+        if (typeof value !== 'string' || !value.trim())
+          throw rejected(appError('answerAllQuestions'));
+        answers[q.id] = { answers: [value] };
+      }
+      result = { answers };
+    } else {
+      const decision = answer;
+      if (!['accept', 'decline'].includes(decision))
+        throw rejected(appError('approvalDecisionInvalid'));
+      if (
+        decision === 'accept' &&
+        p.params.availableDecisions &&
+        !p.params.availableDecisions.includes('accept')
+      )
+        throw rejected(approvalNeeded());
+      result = { decision };
+    }
+    await this.client.reply({ id: p.id, result });
+    this.requests.delete(String(actionId));
+    return { ok: true };
+  }
+  async compact(session) {
+    if (!this.canCompact) return super.compact(session);
+    const snap = await this.snapshot(session);
+    if (this.decorate(snap.thread).status.type === 'active') throw appError('compactWhileRunning');
+    await this.client.prepare(session);
+    return this.client.request('thread/compact/start', { threadId: session });
+  }
+}

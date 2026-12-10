@@ -1,0 +1,13 @@
+node_modules
+hub.json
+agent.json
+data/
+dev/screenshots/
+dev/.runtime/
+dist/
+!examples/hub.json
+!examples/agent.json
+proxy.json
+proxy.json.v1
+secrets.json
+routes.json

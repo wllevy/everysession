@@ -1,0 +1,13 @@
+[Unit]
+Description=EverySession proxy
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/everysession/app
+ExecStart=/usr/bin/env node deploy/session-proxy/controller.mjs serve
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+[Install]
+WantedBy=default.target
