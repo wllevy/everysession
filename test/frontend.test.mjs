@@ -19,7 +19,12 @@ import { UI_RELEASE } from '../public/js/release.js';
 import { sessionState, stateOf, answerableQuestion } from '../public/js/session-state.js';
 import { navigationOrder } from '../public/js/selectors.js';
 import { taskState } from '../public/js/task-state.js';
-import { settingsSelection, effortLabel, contextUsage } from '../public/js/settings.js';
+import {
+  settingsSelection,
+  effortLabel,
+  contextUsage,
+  compactionControls,
+} from '../public/js/settings.js';
 import { paceLabel, quotaPace, quotaTicks, timeLeft } from '../public/js/quota-pace.js';
 const sandbox = {};
 vm.runInNewContext(
@@ -313,6 +318,16 @@ test('every browser module parses', async () => {
   const files = readdirSync(root, { recursive: true }).filter((f) => String(f).endsWith('.js'));
   assert.ok(files.length > 10);
   for (const file of files) execFileSync(process.execPath, ['--check', join(root, String(file))]);
+});
+
+test('desktop-owned threads tell the user where to compact without offering a web action', () => {
+  const capability = { compact: true };
+  assert.deepEqual(compactionControls({ desktopOwned: true }, capability), {
+    available: false,
+    hint: '请在 Codex 桌面应用中压缩此会话。',
+  });
+  assert.equal(compactionControls({}, capability).available, true);
+  assert.equal(compactionControls({}, {}), null);
 });
 
 test('context use reads as tokens against the window and warns near compaction', () => {

@@ -1,5 +1,4 @@
-import { t } from './i18n/index.js';
-import { legacyDefaultModel } from './i18n/index.js';
+import { errorText, legacyDefaultModel, t } from './i18n/index.js';
 import { tokens } from './format.js';
 export function effortLabel(thread, backend) {
   return thread?.reasoningEffort || (backend === 'claude' ? t('automatic') : '');
@@ -40,6 +39,12 @@ export function speedLabel(thread) {
     : thread?.serviceTier && thread.serviceTier !== 'default'
       ? thread.serviceTier
       : '';
+}
+export function compactionControls(thread, capability) {
+  if (!capability?.compact) return null;
+  return thread?.desktopOwned
+    ? { available: false, hint: errorText({ code: 'codexDesktopCompactUnsupported' }) }
+    : { available: true, hint: t('contextCompactionHint') };
 }
 // Context in use against the model's window. `high` once the use reaches 80%
 // of the point where the agent compacts (or of the window).

@@ -12,7 +12,13 @@ import { TaskList } from './Tasks.js';
 import { Quotas } from './Quotas.js';
 import { FileRow } from './FileActions.js';
 import { panels } from './Session.js';
-import { settingsSelection, effortLabel, serviceTiers, contextUsage } from '../settings.js';
+import {
+  settingsSelection,
+  effortLabel,
+  serviceTiers,
+  contextUsage,
+  compactionControls,
+} from '../settings.js';
 function Files({ target, view }) {
   const [path, setPath] = useState(''),
     [draft] = useDraft(target);
@@ -137,7 +143,8 @@ function Settings({ target, thread, capability }) {
     }
   });
   const busy = status === 'applying',
-    context = contextUsage(thread);
+    context = contextUsage(thread),
+    compaction = compactionControls(thread, capability);
   return html`<div class="panel-section">
     <h3>${t('model')}</h3>
     ${error && html`<p class="error">${error}</p>`}
@@ -197,19 +204,18 @@ function Settings({ target, thread, capability }) {
       html`<br />${thread.actualReasoningEffortCurrent ? t('thisTurn') : t('previousTurn')} —
         ${t('actualEffort', { effort: thread.actualReasoningEffort ?? t('unspecified') })}`}
     </p>`}
-    ${(context || (capability?.compact && !thread?.desktopOwned)) && html`<h3>${t('context')}</h3>`}
+    ${(context || compaction) && html`<h3>${t('context')}</h3>`}
     ${context &&
     html`<p class=${'context-usage' + (context.high ? ' high' : '')}>${context.detail}</p>`}
-    ${capability?.compact &&
-    !thread?.desktopOwned &&
-    html`<p class="sub">${t('contextCompactionHint')}</p>
-      <button
-        type="button"
-        disabled=${isActive(stateOf(thread || {}))}
-        onClick=${guard(() => action(target, 'compact'))}
-      >
-        ${t('compactContext')}
-      </button>`}
+    ${compaction && html`<p class="sub">${compaction.hint}</p>`}
+    ${compaction?.available &&
+    html`<button
+      type="button"
+      disabled=${isActive(stateOf(thread || {}))}
+      onClick=${guard(() => action(target, 'compact'))}
+    >
+      ${t('compactContext')}
+    </button>`}
   </div>`;
 }
 function Info({ target, thread, row }) {
