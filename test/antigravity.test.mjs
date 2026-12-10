@@ -84,6 +84,7 @@ test('sessions are created, answered, stopped and keep their request IDs across 
     assert.equal(snap.thread.context.window, 1048576);
     const stored = JSON.parse(readFileSync(join(w.agent, 'sessions.json'), 'utf8'));
     assert.equal(stored[created.id].level, 'low');
+    assert.equal(stored[created.id].mode, 'default');
     // Stop a slow prompt.
     await cli.send(created.id, '慢慢说', 'turn-2');
     await until(async () => (await cli.snapshot(created.id)).turns[0].items.length > 2);

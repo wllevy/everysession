@@ -9,6 +9,7 @@ export default {
   agyQuotaUnavailable: 'Could not read quota from the Antigravity CLI.',
   agySessionNotListed: 'Antigravity has not listed this session yet.',
   agySettingsFailed: 'Could not apply model settings. {detail}',
+  agyReviewProfilePath: 'The Antigravity review profile and CLI data must be on the same drive.',
   agySignIn:
     'Antigravity could not sign in. {detail} Run agy acp --login on the device and try again.',
   answerAllQuestions: 'Answer every question.',

@@ -130,6 +130,10 @@ const methods = {
   },
   // As agy does, closing a session ends its running prompt.
   'session/close': (p) => (open.get(p.sessionId)?.cancel?.(), open.delete(p.sessionId), {}),
+  'session/set_mode': ({ sessionId, modeId }) => {
+    open.get(sessionId).mode = modeId;
+    return {};
+  },
   'session/set_config_option': (p) => {
     const s = open.get(p.sessionId);
     if (!s) throw Error('Session not found');

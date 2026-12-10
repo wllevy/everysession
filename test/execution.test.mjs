@@ -111,10 +111,16 @@ test('Antigravity grants permissions and adds the CLI skip flag only in yolo mod
     try {
       await cli.connection();
       const args = JSON.parse(readFileSync(log, 'utf8'));
-      assert.deepEqual(
-        args,
-        execution === 'yolo' ? ['acp', '--dangerously-skip-permissions'] : ['acp'],
-      );
+      if (execution === 'yolo') assert.deepEqual(args, ['acp', '--dangerously-skip-permissions']);
+      else {
+        assert.deepEqual(args, ['acp', '--cli_dir_name', cli.reviewProfile]);
+        const settings = JSON.parse(
+          readFileSync(join(dir, 'antigravity-agy-review', 'settings.json')),
+        );
+        assert.equal(settings.toolPermission, 'request-review');
+        assert.ok(settings.permissions.ask.includes('command(*)'));
+        assert.ok(settings.permissions.ask.includes('write_file(*)'));
+      }
       const params = {
         options: [
           { kind: 'allow_once', optionId: 'yes' },
@@ -126,6 +132,32 @@ test('Antigravity grants permissions and adds the CLI skip flag only in yolo mod
         execution === 'yolo' ? 'yes' : 'no',
       );
       assert.equal(backend.capability.executionMode, execution || 'default');
+      if (execution !== 'yolo') {
+        const run = { turn: { id: 'turn' }, approvals: new Map(), conn: { notify() {} } };
+        cli.runs.set('session', run);
+        try {
+          const permission = {
+            ...params,
+            sessionId: 'session',
+            toolCall: { title: 'Write a file' },
+          };
+          const first = cli.agentRequest('session/request_permission', permission);
+          const [id] = run.approvals.keys();
+          assert.equal(run.approvals.get(id).action.canApprove, true);
+          assert.deepEqual(await backend.respond('session', id, 'decline'), { ok: true });
+          assert.deepEqual(await first, { outcome: { outcome: 'selected', optionId: 'no' } });
+          const second = cli.agentRequest('session/request_permission', permission);
+          const [next] = run.approvals.keys();
+          await backend.respond('session', next, 'accept');
+          assert.deepEqual(await second, { outcome: { outcome: 'selected', optionId: 'yes' } });
+          const third = cli.agentRequest('session/request_permission', permission);
+          await cli.interrupt('session', 'turn');
+          assert.deepEqual(await third, { outcome: { outcome: 'cancelled' } });
+          assert.equal(run.approvals.size, 0);
+        } finally {
+          cli.runs.delete('session');
+        }
+      }
     } finally {
       await backend.close();
     }

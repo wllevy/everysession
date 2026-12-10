@@ -9,6 +9,7 @@ export default {
   agyQuotaUnavailable: '未能从 Antigravity CLI 读取额度',
   agySessionNotListed: 'Antigravity 尚未列出这个会话',
   agySettingsFailed: '无法应用模型设置。{detail}',
+  agyReviewProfilePath: 'Antigravity 的审批配置和 CLI 数据必须位于同一个驱动器。',
   agySignIn: 'Antigravity 无法登录。{detail} 请在设备上运行 agy acp --login 后重试。',
   answerAllQuestions: '请回答每个问题。',
   approvalDecisionInvalid: '请选择允许或拒绝。',

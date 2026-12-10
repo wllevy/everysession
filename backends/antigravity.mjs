@@ -1,5 +1,4 @@
 import { appError, errorPayload } from '../shared/errors.mjs';
-import { approvalNeeded } from './transport.mjs';
 // Antigravity (agy) sessions through the CLI's Agent Client Protocol server
 // (`agy acp`). One long-lived agent process serves every session: reads
 // replay a conversation into it (session/load) and close it again; a send
@@ -11,9 +10,9 @@ import { approvalNeeded } from './transport.mjs';
 // prompt text, and the CLI's prompt history (history.jsonl) dates the rest.
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { mkdir, open, writeFile, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { AcpConnection } from './acp.mjs';
 import { Backend } from './base.mjs';
@@ -24,6 +23,20 @@ const outcome = (message, value) =>
 const home = (path) => (path?.startsWith('~') ? join(homedir(), path.slice(1)) : path);
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 const IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const approvalProfile = {
+  toolPermission: 'request-review',
+  permissions: {
+    ask: [
+      'command(*)',
+      'write_file(*)',
+      'unsandboxed(*)',
+      'mcp(*)',
+      'read_url(*)',
+      'execute_url(*)',
+      'download_url(*)',
+    ],
+  },
+};
 const status = (s) => (s === 'completed' ? 'completed' : s === 'failed' ? 'failed' : 'inProgress');
 const same = (a, b) => (a || '').trim() === (b || '').trim();
 // agy wraps Windows drive paths in a leading slash.
@@ -174,6 +187,18 @@ export class AgyClient extends EventEmitter {
     this.loading = new Map();
     // Prompts running here, by session ID.
     this.yolo = entry.execution === 'yolo';
+    if (!this.yolo) {
+      // ACP does not load the top-level CLI's --settings override. Its
+      // CLI profile flag changes settings and logs while retaining native auth.
+      const directory = join(dataDir, `antigravity-${entry.id}-review`);
+      const base = join(homedir(), '.gemini', 'antigravity-cli');
+      this.reviewProfile = relative(base, directory);
+      if (isAbsolute(this.reviewProfile)) throw appError('agyReviewProfilePath');
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeFileSync(join(directory, 'settings.json'), JSON.stringify(approvalProfile), {
+        mode: 0o600,
+      });
+    }
     this.runs = new Map();
     this.finished = new Map();
     this.cache = new Map();
@@ -227,7 +252,13 @@ export class AgyClient extends EventEmitter {
     const [command, ...prefix] = this.command;
     const conn = new AcpConnection({
       command,
-      args: [...prefix, 'acp', ...(this.yolo ? ['--dangerously-skip-permissions'] : [])],
+      args: [
+        ...prefix,
+        'acp',
+        ...(this.yolo
+          ? ['--dangerously-skip-permissions']
+          : ['--cli_dir_name', this.reviewProfile]),
+      ],
       env: this.env,
       cwd: homedir(),
       onRequest: (method, params) => this.agentRequest(method, params),
@@ -282,19 +313,45 @@ export class AgyClient extends EventEmitter {
   agentRequest(method, params) {
     if (method !== 'session/request_permission')
       throw appError('agentRequestUnsupported', { method });
-    const kind = this.yolo ? 'allow' : 'reject';
-    const option =
-      params.options?.find((o) => o.kind === kind + '_once') ||
-      (this.yolo && params.options?.find((o) => o.kind === 'allow_always'));
-    if (!this.yolo) {
-      const run = this.runs.get(this.localId(params.sessionId));
-      if (run) run.permissionError = approvalNeeded();
-    }
-    return {
+    const allow = params.options?.find((option) => option.kind === 'allow_once');
+    const deny = params.options?.find((option) => option.kind === 'reject_once');
+    const outcomeFor = (option) => ({
       outcome: option
         ? { outcome: 'selected', optionId: option.optionId }
         : { outcome: 'cancelled' },
-    };
+    });
+    if (this.yolo)
+      return outcomeFor(allow || params.options?.find((option) => option.kind === 'allow_always'));
+    const session = this.localId(params.sessionId);
+    const run = this.runs.get(session);
+    if (!run) return outcomeFor(deny);
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      run.approvals.set(id, {
+        action: {
+          id,
+          kind: 'approval',
+          titleKey: 'awaitingApproval',
+          text: params.toolCall?.title || '',
+          canApprove: !!allow,
+        },
+        allow,
+        finish: (decision) => {
+          run.approvals.delete(id);
+          resolve(outcomeFor(decision === 'accept' ? allow : decision === 'decline' ? deny : null));
+        },
+      });
+      this.notify('thread/status/changed', session);
+    });
+  }
+  respond(session, id, answer) {
+    const approval = this.runs.get(session)?.approvals.get(id);
+    if (!approval) throw appError('approvalResolved');
+    if (!['accept', 'decline'].includes(answer) || (answer === 'accept' && !approval.allow))
+      throw appError('approvalDecisionInvalid');
+    approval.finish(answer);
+    this.notify('thread/status/changed', session);
+    return { ok: true };
   }
   update(method, params) {
     if (method !== 'session/update') return;
@@ -528,6 +585,11 @@ export class AgyClient extends EventEmitter {
   async snapshot(id) {
     const turns = await this.turns(id);
     const snap = { thread: this.thread(id), turns: turns.slice(0, 20) };
+    const pending = this.runs.get(id)?.approvals.values().next().value?.action;
+    if (pending) {
+      snap.pendingAction = pending;
+      snap.thread.status = { type: 'active', activeFlags: ['waitingOnApproval'] };
+    }
     const current = turns[0];
     if (current?.status === 'inProgress')
       snap.activity = {
@@ -636,6 +698,8 @@ export class AgyClient extends EventEmitter {
       }
       const agentId = this.agentId(id);
       try {
+        if (!this.yolo)
+          await conn.call('session/set_mode', { sessionId: agentId, modeId: 'default' });
         if (local.model)
           await conn.call('session/set_config_option', {
             sessionId: agentId,
@@ -665,7 +729,7 @@ export class AgyClient extends EventEmitter {
         startedAt,
         items: [{ id: inputId, type: 'userMessage', text }],
       };
-      const run = { turn, conn, agentId };
+      const run = { turn, conn, agentId, approvals: new Map() };
       this.runs.set(id, run);
       conn.call('session/prompt', { sessionId: agentId, prompt: content }, 0).then(
         (r) => this.finish(id, run, r?.stopReason === 'cancelled' ? 'interrupted' : 'completed'),
@@ -678,6 +742,7 @@ export class AgyClient extends EventEmitter {
   finish(id, run, result, error) {
     if (this.runs.get(id) !== run) return;
     this.runs.delete(id);
+    for (const approval of run.approvals.values()) approval.finish();
     const turn = run.turn;
     if (result === 'completed') {
       // Some agy versions send provider failures as a warning chunk followed by end_turn.
@@ -685,7 +750,7 @@ export class AgyClient extends EventEmitter {
       const providerError =
         last?.type === 'agentMessage' &&
         last.text.match(/^\n⚠ ([A-Z][A-Z_]+ \(code [45]\d\d\): [^\n]+)\n?$/)?.[1];
-      error = run.permissionError || providerError;
+      error = providerError;
       if (error) result = 'failed';
     }
     turn.status = result;
@@ -724,7 +789,10 @@ export class AgyClient extends EventEmitter {
   }
   async interrupt(id, turnId) {
     const run = this.runs.get(id);
-    if (run?.turn.id === turnId) run.conn.notify('session/cancel', { sessionId: run.agentId });
+    if (run?.turn.id === turnId) {
+      run.conn.notify('session/cancel', { sessionId: run.agentId });
+      for (const approval of run.approvals.values()) approval.finish();
+    }
   }
   async readFile(_id, path, maxBytes) {
     const handle = await open(path, 'r');
@@ -762,7 +830,7 @@ export class AntigravityBackend extends Backend {
     return { ...super.capability, serviceTier: false };
   }
   get canRespond() {
-    return false;
+    return !this.yolo;
   }
   get canCompact() {
     return true;
