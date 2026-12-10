@@ -5,6 +5,13 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { ASSET_BASE } from '../public/js/release.js';
+import en from '../public/js/i18n/en.js';
+import zh from '../public/js/i18n/zh-CN.js';
+import { demoCopy, demoLanguage } from './demo-copy.mjs';
+
+const labels = demoLanguage === 'zh-CN' ? zh : en;
+const aria = (key) => JSON.stringify(`[aria-label=${JSON.stringify(labels[key])}]`);
+const { agy, codex } = demoCopy();
 const repo = (path) => fileURLToPath(new URL('../' + path, import.meta.url));
 const profile = mkdtempSync(join(tmpdir(), 'sessions-chrome-'));
 const chrome = spawn(
@@ -123,11 +130,15 @@ try {
         deviceScaleFactor: 1,
         mobile: width < 700,
       });
+      // theme-init.js and i18n read these keys on every navigation, before paint.
+      const preferences = await cmd('Page.addScriptToEvaluateOnNewDocument', {
+        source: `if (location.origin === ${JSON.stringify(new URL(base).origin)}) {
+          localStorage.setItem('everysession.theme', ${JSON.stringify(JSON.stringify(theme))});
+          localStorage.setItem('everysession.language', ${JSON.stringify(demoLanguage)});
+        }`,
+      });
       await cmd('Page.navigate', { url: base });
       await until('document.readyState === "complete"');
-      await evaluate(
-        `localStorage.setItem('theme',JSON.stringify(${JSON.stringify(theme)}));document.documentElement.dataset.theme=${JSON.stringify(theme)}`,
-      );
       for (const state of states) {
         errors.length = 0;
         if (state === 'login') {
@@ -141,7 +152,7 @@ try {
             `fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'dev'})})`,
           );
           await evaluate(
-            `localStorage.removeItem('list-by');localStorage.removeItem('sidebar-width')`,
+            `localStorage.removeItem('everysession.list-by');localStorage.removeItem('everysession.sidebar-width')`,
           );
           const page = ['overview', 'list', 'new', 'projects', 'antigravity'].includes(state)
             ? '#/'
@@ -163,8 +174,13 @@ try {
             await evaluate(heading);
             await until(`!!${live}`);
             await delay(400);
+            const command = `document.querySelector('[data-turn="running-turn-0"] .activity:last-of-type')`;
+            await evaluate(`${command}.querySelector('summary').click()`);
+            await until(
+              `${command}?.querySelector('pre')?.textContent === ${JSON.stringify(codex.running.runningOutput)}`,
+            );
             await evaluate(
-              `{const el=document.querySelector('[data-turn="running-turn-0"] .activity:last-of-type summary');el?.click();el?.scrollIntoView({block:'center'});}`,
+              `{const timeline=document.querySelector('.timeline-scroll');timeline.scrollTop=timeline.scrollHeight;}`,
             );
           }
           if (state === 'antigravity') {
@@ -176,7 +192,7 @@ try {
               for (let i = 0; i < 50; i++) {
                 const t = (await fetch('/api/tasks').then((r) => r.json())).rows.find((r) => r.id === id);
                 if (t?.result?.id) {
-                  await post('action', { device: 'laptop', backend: 'antigravity', session: t.result.id, method: 'send', id: id + '-send', args: { text: '看看这个目录' } });
+                  await post('action', { device: 'laptop', backend: 'antigravity', session: t.result.id, method: 'send', id: id + '-send', args: { text: ${JSON.stringify(agy.prompt)} } });
                   return t.result.id;
                 }
                 await new Promise((r) => setTimeout(r, 200));
@@ -184,7 +200,7 @@ try {
             })()`);
             await evaluate(`location.hash = '#/s/laptop/antigravity/${session}?panel=settings'`);
             await until(
-              `document.querySelector('.timeline-scroll')?.textContent.includes('AGY OK')`,
+              `document.querySelector('.timeline-scroll')?.textContent.includes(${JSON.stringify(agy.reply.join(''))})`,
             );
             await until(`document.querySelectorAll('.panel select option').length > 2`);
           }
@@ -213,12 +229,12 @@ try {
               await mouse('mouseMoved', 420);
               await mouse('mouseReleased', 420);
               await until(
-                `Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) === 420 && localStorage.getItem('sidebar-width') === '420'`,
+                `Math.round(document.querySelector('.sidebar').getBoundingClientRect().width) === 420 && localStorage.getItem('everysession.sidebar-width') === '420'`,
               );
             }
           }
           if (state === 'new') {
-            await evaluate(`document.querySelector('[aria-label="新建会话"]').click()`);
+            await evaluate(`document.querySelector(${aria('newSession')}).click()`);
             await until('!!document.querySelector(".new-session")');
           }
           if (state === 'offline') {
@@ -231,27 +247,32 @@ try {
         }
         if (state === 'codex') {
           await evaluate(`location.hash='#/s/demo/codex/idle?panel=settings'`);
-          await until(`!!document.querySelector('[aria-label="速度"] option[value="priority"]')`);
+          await until(
+            `!!document.querySelector(${aria('speed')})?.querySelector('option[value="priority"]')`,
+          );
           for (const tier of ['', 'priority']) {
             await evaluate(
-              `{const el=document.querySelector('[aria-label="速度"]');el.value=${JSON.stringify(tier)};el.dispatchEvent(new Event('change',{bubbles:true}));}`,
+              `{const el=document.querySelector(${aria('speed')});el.value=${JSON.stringify(tier)};el.dispatchEvent(new Event('change',{bubbles:true}));}`,
             );
             // Settings apply on change; wait for the composer's model chip to reflect it.
             await until(
               `document.querySelector('.model-chip').textContent.includes('Fast') === ${tier === 'priority'}`,
             );
-            await until(`!document.querySelector('[aria-label="速度"]').disabled`);
+            await until(`!document.querySelector(${aria('speed')}).disabled`);
           }
           await evaluate(`location.hash='#/s/demo/codex/running'`);
-          await until(`document.querySelector('#prompt')?.placeholder.includes('当前任务')`);
+          await until(
+            `document.querySelector('#prompt')?.placeholder === ${JSON.stringify(labels.addToTheCurrentTurn)}`,
+          );
+          const reply = codex.running.followup;
           await evaluate(
-            `{const el=document.querySelector('#prompt');el.value='回答正在执行的任务';el.dispatchEvent(new Event('input',{bubbles:true}));}`,
+            `{const el=document.querySelector('#prompt');el.value=${JSON.stringify(reply)};el.dispatchEvent(new Event('input',{bubbles:true}));}`,
           );
           await delay(100);
-          await evaluate(`document.querySelector('[aria-label="发送"]').click()`);
+          await evaluate(`document.querySelector(${aria('send')}).click()`);
           await until(`document.querySelector('#prompt').value === ''`);
           await until(
-            `document.querySelector('.task-list')?.textContent.includes('执行中') || document.querySelector('.timeline-scroll').textContent.includes('回答正在执行的任务')`,
+            `document.querySelector('.task-list')?.textContent.includes(${JSON.stringify(labels.running)}) || document.querySelector('.timeline-scroll').textContent.includes(${JSON.stringify(reply)})`,
           );
           await evaluate(`location.hash='#/s/demo/codex/question'`);
           await until(`document.querySelectorAll('.pending-card fieldset').length === 2`);
@@ -264,7 +285,7 @@ try {
             Buffer.from(questionShot.data, 'base64'),
           );
           await evaluate(
-            `{document.querySelector('.question-option input').click();const el=document.querySelector('.pending-card fieldset:last-of-type > input');el.value='保留当前会话';el.dispatchEvent(new Event('input',{bubbles:true}));}`,
+            `{document.querySelector('.question-option input').click();const el=document.querySelector('.pending-card fieldset:last-of-type > input');el.value=${JSON.stringify(reply)};el.dispatchEvent(new Event('input',{bubbles:true}));}`,
           );
           await delay(100);
           await evaluate(`document.querySelector('.pending-card .primary').click()`);
@@ -275,11 +296,12 @@ try {
           const assert = async (expression) => {
             if (!(await evaluate(expression))) throw Error('UI assertion: ' + expression);
           };
+          const draft = JSON.stringify(codex.failedPrompt);
           await evaluate(
-            `{const p=document.querySelector('#prompt');p.value='草稿应保留';p.dispatchEvent(new Event('input',{bubbles:true}));}`,
+            `{const p=document.querySelector('#prompt');p.value=${draft};p.dispatchEvent(new Event('input',{bubbles:true}));}`,
           );
           await cmd('Page.reload');
-          await until(`document.querySelector('#prompt')?.value === '草稿应保留'`);
+          await until(`document.querySelector('#prompt')?.value === ${draft}`);
           await evaluate(`location.hash='#/s/demo/codex/idle?panel=settings'`);
           await until(`document.querySelectorAll('.panel select option').length > 2`);
           await evaluate(
@@ -291,7 +313,7 @@ try {
           await evaluate(`location.hash='#/s/demo/codex/idle'`);
           await until(`!document.querySelector('.panel')`);
           const sentAfter = Date.now();
-          await evaluate(`document.querySelector('[aria-label="发送"]').click()`);
+          await evaluate(`document.querySelector(${aria('send')}).click()`);
           await until(
             `import('${ASSET_BASE}/js/store.js').then(m=>m.getState().tasks.some(t=>t.device==='demo'&&t.session==='idle'&&t.created>=${sentAfter}&&t.deviceState==='completed'))`,
           );
@@ -306,11 +328,11 @@ try {
             `Math.abs(window.readingAnchor.getBoundingClientRect().top-window.readingTop)<3`,
           );
           await evaluate(
-            `document.querySelector('.session-header [aria-label="更多操作"]').click()`,
+            `document.querySelector('.session-header').querySelector(${aria('moreActions')}).click()`,
           );
           await until(`!!document.querySelector('.menu')`);
           await evaluate(
-            `[...document.querySelectorAll('.menu-item')].find(e=>e.textContent.includes('同一目录')).click()`,
+            `[...document.querySelectorAll('.menu-item')].find(e=>e.textContent.includes(${JSON.stringify(labels.newSessionInThisDirectory)})).click()`,
           );
           await until(`!!document.querySelector('.new-session')`);
           await evaluate(`document.querySelector('.new-session .primary').click()`);
@@ -327,6 +349,11 @@ try {
           );
         }
         await delay(250);
+        await until(
+          `document.documentElement.dataset.theme === ${JSON.stringify(theme)} &&
+           (${theme === 'auto'} || getComputedStyle(document.documentElement).colorScheme === ${JSON.stringify(theme)}) &&
+           document.documentElement.lang === ${JSON.stringify(demoLanguage)}`,
+        );
         const overflow = await evaluate('document.documentElement.scrollWidth > innerWidth');
         if (overflow) throw Error('Horizontal viewport overflow: ' + state + ' ' + width);
         if (errors.length) throw Error(errors.join('\n'));
@@ -338,6 +365,7 @@ try {
         writeFileSync(file, Buffer.from(screenshot.data, 'base64'));
         console.log(file);
       }
+      await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier: preferences.identifier });
     }
 } finally {
   ws?.close();
