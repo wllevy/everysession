@@ -124,6 +124,19 @@ test('unsupported history RPCs recover public turns, preserve pagination and do 
   }
 });
 
+test('a new Codex thread has an empty live snapshot before the first send', async () => {
+  const client = new Fake();
+  const read = client.request.bind(client);
+  client.request = (method, params) => {
+    if (method === 'thread/turns/list' || (method === 'thread/read' && params.includeTurns))
+      throw Error(`thread t is not materialized yet; ${method} is unavailable before first user message`);
+    return read(method, params);
+  };
+  const backend = wrap(client);
+  assert.deepEqual((await backend.live('t')).turns, []);
+  assert.deepEqual(await backend.history('t'), { turns: [], nextCursor: null });
+});
+
 test('Fast follows persisted native changes, supports clearing and new-session inheritance', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sessions-tier-'));
   try {
