@@ -57,6 +57,15 @@ async function prompt(id, params) {
   const record = (u) => (update(id, u), s.updates.push(u));
   s.updates.push({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
   stored[id] = s;
+  if (text === 'provider warning') {
+    for (const part of [
+      '\n⚠ FAILED_PRECONDITION (code 400): ',
+      'User location is not supported for the API use.\n',
+    ])
+      record({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });
+    save(id);
+    return { stopReason: 'end_turn' };
+  }
   record({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先看看目录。' } });
   const call = 'call_' + randomUUID().slice(0, 8);
   record({

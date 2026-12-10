@@ -133,6 +133,25 @@ test('sessions are created, answered, stopped and keep their request IDs across 
   }
 });
 
+test('a provider warning followed by end_turn remains a failure after replay', async () => {
+  const w = workspace();
+  let cli = w.client();
+  try {
+    const { id } = await cli.create({ cwd: w.cwd }, 'create');
+    await cli.send(id, 'provider warning', 'send');
+    await settled(cli, 'send');
+    assert.equal((await cli.snapshot(id)).turns[0].status, 'failed');
+    await cli.close();
+    cli = w.client();
+    const [turn] = (await cli.history(id)).turns;
+    assert.equal(turn.status, 'failed');
+    assert.match(turn.error.message, /FAILED_PRECONDITION \(code 400\).*location/);
+  } finally {
+    await cli.close();
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+});
+
 test('terminal sessions are listed and dated from the CLI prompt history', async () => {
   const w = workspace();
   const id = '11111111-2222-4333-8444-555555555555';

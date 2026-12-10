@@ -679,9 +679,14 @@ export class AgyClient extends EventEmitter {
     if (this.runs.get(id) !== run) return;
     this.runs.delete(id);
     const turn = run.turn;
-    if (run.permissionError && result === 'completed') {
-      result = 'failed';
-      error = run.permissionError;
+    if (result === 'completed') {
+      // Some agy versions send provider failures as a warning chunk followed by end_turn.
+      const last = turn.items.at(-1);
+      const providerError =
+        last?.type === 'agentMessage' &&
+        last.text.match(/^\n⚠ ([A-Z][A-Z_]+ \(code [45]\d\d\): [^\n]+)\n?$/)?.[1];
+      error = run.permissionError || providerError;
+      if (error) result = 'failed';
     }
     turn.status = result;
     turn.completedAt = Date.now() / 1000;
