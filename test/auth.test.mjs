@@ -37,3 +37,10 @@ test('the local trusted proxy isolates real client limits and invalid IP headers
     assert.equal(a.login(request('127.0.0.1', 'invalid-' + i), 'wrong').status, 401);
   assert.equal(a.login(request('127.0.0.1', 'still-invalid'), 'wrong').status, 429);
 });
+
+test('a loopback proxy shares the peer limit when proxy trust is disabled', () => {
+  const a = auth({ trustProxy: false });
+  for (let i = 0; i < 12; i++)
+    assert.equal(a.login(request('127.0.0.1', '192.0.2.' + i), 'wrong').status, 401);
+  assert.equal(a.login(request('127.0.0.1', '192.0.2.99'), 'test').status, 429);
+});
