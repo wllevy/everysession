@@ -4,7 +4,7 @@ import { mkdir, open, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { codexExecutionParams } from './transport.mjs';
-import { unsupportedHistory, unsupportedPagination } from './codex-history.mjs';
+import { normalizeTier, unsupportedHistory, unsupportedPagination } from './codex-history.mjs';
 
 import { CodexRpc, outcome } from './codex-rpc.mjs';
 
@@ -91,17 +91,31 @@ export class CodexClient extends EventEmitter {
     if (!isAbsolute(cwd)) throw outcome(appError('absoluteProjectPath'), 'rejected');
     if (!(await stat(cwd).catch(() => null))?.isDirectory())
       throw outcome(appError('projectDirectoryNotFound'), 'rejected');
+    const config = {
+      ...(settings.effort && { model_reasoning_effort: settings.effort }),
+      ...(settings.compactTokens !== undefined && {
+        model_auto_compact_token_limit: settings.compactTokens,
+      }),
+    };
     const response = await this.request(
       'thread/start',
       {
         cwd,
         ...(settings.model ? { model: settings.model } : {}),
-        ...(settings.effort ? { config: { model_reasoning_effort: settings.effort } } : {}),
+        ...(Object.keys(config).length && { config }),
+        ...(Object.hasOwn(settings, 'serviceTier') && {
+          serviceTier: normalizeTier(settings.serviceTier),
+        }),
       },
       settings.execution,
     );
     this.attached.add(response.thread.id);
-    return { ...response.thread, model: response.model, reasoningEffort: response.reasoningEffort };
+    return {
+      ...response.thread,
+      model: response.model,
+      reasoningEffort: response.reasoningEffort,
+      serviceTier: response.serviceTier,
+    };
   }
   async snapshot(id, options) {
     const { thread } = await this.request('thread/read', { threadId: id });

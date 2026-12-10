@@ -15,6 +15,7 @@ import { createProxyControl } from './connector/proxy.mjs';
 import { createBridge } from './connector/bridge.mjs';
 import { defaultAgentConfig, dataRoot } from './shared/paths.mjs';
 import { UI_RELEASE } from './public/js/release.js';
+import { defaults, validateSetting } from './shared/settings-policy.mjs';
 export async function startConnector(
   config,
   backendLoader = loadBackend,
@@ -38,6 +39,10 @@ export async function startConnector(
   }
   await Promise.all([...backends.values()].map((backend) => backend.initialize?.()));
   const monitor = new IndexMonitor(backends, transmit, change);
+  let trashDays = defaults.trashDays,
+    configuredTrash = false,
+    uploadMiB = defaults.uploadMiB,
+    settingsRevision = -1;
   const bridge = createBridge({
     device: config.id,
     transmit,
@@ -114,7 +119,8 @@ export async function startConnector(
     compact: (b, a) => b.compact(a.session),
     locate: (b, a) => b.locate(a.session, a.path),
     readFile: (b, a) => b.readFile(a.session, a.path),
-    writeFile: (b, a, id) => b.writeFile(a.session, a.name, a.data, id),
+    previewFile: (b, a) => b.previewFile(a.session, a.path),
+    writeFile: (b, a, id) => b.writeFile(a.session, a.name, a.data, id, uploadMiB),
   };
   const mutations = new Set([
     'send',
@@ -137,6 +143,30 @@ export async function startConnector(
     return methods[method](backend, args, id);
   }
   async function request(m) {
+    if (m.backend === null && m.method === 'settings/apply') {
+      try {
+        const { revision, global, device, backends: policy } = m.args;
+        if (revision >= settingsRevision) {
+          const nextUpload = global.uploadMiB ?? defaults.uploadMiB;
+          const nextTrash = device.trashDays ?? defaults.trashDays;
+          validateSetting('global', 'uploadMiB', nextUpload);
+          validateSetting('device', 'trashDays', nextTrash);
+          uploadMiB = nextUpload;
+          trashDays = nextTrash;
+          for (const [id, backend] of backends)
+            backend.applyHubSettings({ global, device, backend: policy[id] });
+          settingsRevision = revision;
+          if (!configuredTrash) {
+            configuredTrash = true;
+            void cleanTrash();
+          }
+        }
+        transmit({ type: 'result', id: m.id, result: { revision } });
+      } catch (error) {
+        transmit({ type: 'result', id: m.id, ...errorPayload(error) });
+      }
+      return;
+    }
     if (m.backend === null && m.method.startsWith('proxy/')) {
       try {
         transmit({ type: 'result', id: m.id, result: await proxy.request(m.method, m.args) });
@@ -297,6 +327,7 @@ export async function startConnector(
       localAddress = response.socket.localAddress?.replace(/^::f{4}:/, '');
     });
     socket.on('open', () => {
+      settingsRevision = -1;
       lastPong = performance.now();
       // A network switch can leave the old TCP connection open on this device.
       watchdog = setInterval(() => {
@@ -321,6 +352,7 @@ export async function startConnector(
         type: 'hello',
         protocol: 2,
         agentVersion: UI_RELEASE,
+        settings: true,
         proxy: proxy.available(),
         push: monitor.complete ? ['index'] : [],
         backends: [...backends.values()].map((b) => b.capability),
@@ -346,8 +378,10 @@ export async function startConnector(
   connect();
   const timer = setInterval(() => void tick(), 3000);
   const cleanTrash = () =>
-    pruneTrash(config.dataDir).catch((e) => console.error('EverySession trash:', e.message));
-  void cleanTrash();
+    configuredTrash &&
+    pruneTrash(config.dataDir, Date.now(), trashDays).catch((e) =>
+      console.error('EverySession trash:', e.message),
+    );
   const trashTimer = setInterval(cleanTrash, 3600000);
   trashTimer.unref();
   journal.save();

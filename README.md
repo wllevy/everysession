@@ -22,6 +22,7 @@ It does not replace the agents, and your agent logins and API keys stay on each 
 ## What you get
 
 - Choose per-session permissions, and archive or delete sessions individually or from a selection.
+- Set defaults for devices and agents, manage proxy routes, and change browser preferences from [Settings](docs/setup.md#global-settings).
 - **One inbox for all devices.** Sessions from every machine, grouped by time or project. Approvals, questions and running turns sit at the top.
 - **Continue anywhere.** Read the full history with commands and file changes, then send a follow-up, add to a running turn, stop it, compact it, or change model, effort and speed.
 - **Terminal sessions included.** Sessions you started in a terminal show up too. Codex sessions on the shared app-server daemon can be controlled live from the web.

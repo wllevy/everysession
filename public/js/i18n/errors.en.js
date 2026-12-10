@@ -1,4 +1,9 @@
 export default {
+  globalSettingInvalid: 'Invalid setting value for {key}.',
+  globalSettingUnsupported: 'This device does not support that setting.',
+  globalSettingConfirmation: 'This change requires explicit confirmation.',
+  previewUnavailable: 'Only supported images inside the session workspace can be previewed.',
+  uploadSizeLimit: 'File exceeds the upload limit of {limit} MiB.',
   executionNotAllowed:
     'Permission mode {mode} is unavailable or exceeds this backend’s configured limit.',
   sessionControlsUnsupported:

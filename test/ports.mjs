@@ -5,6 +5,7 @@ const blocks = {
   'claude.test.mjs': 28540,
   'hub.test.mjs': 28560,
   'proxy-profiles.test.mjs': 28580,
+  'settings-policy.test.mjs': 28600,
 };
 const used = new Map();
 export function testPort(url) {

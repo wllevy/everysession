@@ -1,8 +1,15 @@
 import { appError, errorPayload } from '../shared/errors.mjs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { allowedExecutions } from '../shared/execution.mjs';
+import {
+  assertUploadSize,
+  fileConfig,
+  resolveBackendSettings,
+  settingsCapabilities,
+} from '../shared/settings-policy.mjs';
+import { imageType } from '../public/js/file-types.js';
 import { SessionControls, trashSession } from '../connector/session-controls.mjs';
 import { indexRow, projectLive, projectTurn, projectItem } from '../shared/project.mjs';
 const MAX_FILE = 20 * 1024 * 1024;
@@ -58,6 +65,8 @@ export class Backend {
     this.defaultExecution = this.executionOptions.includes(entry.execution ?? 'default')
       ? (entry.execution ?? 'default')
       : this.executionOptions.at(-1);
+    this.deviceConfig = fileConfig(entry, this.defaultExecution);
+    this.hubDefaults = {};
   }
   // Advertised to the hub in the connector's hello message.
   get capability() {
@@ -70,6 +79,8 @@ export class Backend {
       backend: this.kind,
       executionMode: this.defaultExecution,
       executionOptions: this.executionOptions,
+      fileConfig: this.deviceConfig,
+      settingsOptions: settingsCapabilities(this.kind, this.deviceConfig),
       archive: true,
       deleteSession: this.canDeleteSession,
       nativeInput: this.nativeInput,
@@ -80,6 +91,7 @@ export class Backend {
         'history',
         ...(this.client.request ? ['items'] : []),
         'locate',
+        'previewFile',
         ...(this.canReadQuota ? ['quota'] : []),
       ],
     };
@@ -87,6 +99,10 @@ export class Backend {
   configureControls(directory) {
     this.dataDir = directory;
     this.controls = new SessionControls(directory, this.id);
+  }
+  applyHubSettings(policy) {
+    this.hubDefaults = resolveBackendSettings(this.capability, policy).values;
+    if (this.kind === 'claude') this.client.compactWindow = this.hubDefaults.compactWindow;
   }
   get canDeleteSession() {
     return typeof this.client.deleteSession === 'function';
@@ -124,8 +140,9 @@ export class Backend {
     return this.controlledThread(thread);
   }
   async createSession(args, id) {
-    const execution = this.validateExecution(args.settings?.execution ?? this.defaultExecution);
-    const result = await this.create({ ...args, settings: { ...args.settings, execution } }, id);
+    const settings = { ...this.hubDefaults, ...args.settings };
+    const execution = this.validateExecution(settings.execution ?? this.defaultExecution);
+    const result = await this.create({ ...args, settings: { ...settings, execution } }, id);
     const threadId = result.id || result.thread?.id;
     if (threadId) this.controls.update(threadId, { execution });
     return { ...result, execution };
@@ -343,12 +360,12 @@ export class Backend {
   // The file a path written in a session means: absolute, under the home
   // directory, relative to the session directory, or failing that the one file
   // of that relative path below it (agents often cite paths from a subdirectory).
-  async resolveFile(session, path) {
-    const snap = await this.snapshot(session);
+  async resolveFile(session, path, cwd) {
+    cwd ??= (await this.snapshot(session)).thread.cwd;
     const local = path.replace(/^(?:file:\/\/|sandbox:)/, '').replace(/^~(?=[\\/]|$)/, homedir());
-    let target = resolve(snap.thread.cwd, local);
+    let target = resolve(cwd, local);
     if (!isAbsolute(local) && !(await stat(target).catch(() => null))) {
-      const found = await findBelow(snap.thread.cwd, local);
+      const found = await findBelow(cwd, local);
       if (found.length > 1) throw appError('filePathAmbiguous', { path: local });
       target = found[0] || target;
     }
@@ -365,9 +382,20 @@ export class Backend {
     const data = await this.client.readFile(session, target, MAX_FILE);
     return { name: basename(target), data: data.toString('base64') };
   }
-  async writeFile(session, name, base64, id) {
-    const data = Buffer.from(base64, 'base64');
-    if (data.length > MAX_FILE) throw appError('fileSizeLimit');
+  async previewFile(session, path) {
+    if (!imageType(path)) throw appError('previewUnavailable');
+    const { thread } = await this.snapshot(session);
+    if (!thread.cwd || !isAbsolute(thread.cwd)) throw appError('previewUnavailable');
+    const root = await realpath(thread.cwd);
+    const target = await realpath(await this.resolveFile(session, path, thread.cwd));
+    const relation = relative(root, target);
+    if (isAbsolute(relation) || relation === '..' || relation.startsWith('..' + sep))
+      throw appError('previewUnavailable');
+    const data = await this.client.readFile(session, target, MAX_FILE);
+    return { data: data.toString('base64') };
+  }
+  async writeFile(session, name, base64, id, uploadMiB) {
+    const data = assertUploadSize(base64, uploadMiB);
     const snap = await this.snapshot(session);
     const safe = basename(name.replaceAll('\\', '/')).replace(/[\x00-\x1f]/g, '') || 'attachment';
     const path = join(snap.thread.cwd, '.agent-web-attachments', id, safe);

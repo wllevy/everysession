@@ -85,6 +85,8 @@ test('archive can be undone, active sessions are protected and deleted files exp
   const [record] = readdirSync(trash);
   assert.equal(readFileSync(join(trash, record, '0-transcript.jsonl'), 'utf8'), 'saved transcript');
   const created = Number(record.split('-')[0]);
+  await pruneTrash(directory, created + trashRetention, 14);
+  assert.deepEqual(readdirSync(trash), [record]);
   await pruneTrash(directory, created + trashRetention - 1);
   assert.deepEqual(readdirSync(trash), [record]);
   await pruneTrash(directory, created + trashRetention);

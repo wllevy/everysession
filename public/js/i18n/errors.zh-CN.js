@@ -1,4 +1,9 @@
 export default {
+  globalSettingInvalid: '{key} 的设置值无效。',
+  globalSettingUnsupported: '该设备不支持此设置。',
+  globalSettingConfirmation: '此变更需要明确确认。',
+  previewUnavailable: '只能预览会话工作区内受支持的图片。',
+  uploadSizeLimit: '文件超过 {limit} MiB 的上传上限。',
   executionNotAllowed: '权限档位 {mode} 不可用或超过此后端的配置上限。',
   sessionControlsUnsupported: '请升级此设备的连接器，以管理会话权限和归档。',
   sessionReadOnly: '此会话为只读。',

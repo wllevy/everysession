@@ -36,7 +36,8 @@ export function NewSession() {
     restoring = !!s.newSession?.restore;
   const chosen = permission?.device === device && permission?.id === selected?.id;
   const execution = chosen ? permission.mode : selected?.executionMode;
-  const inherited = selected?.id === current.backend ? thread : null;
+  const inherited = restoring && selected?.id === current.backend ? thread : null;
+  const defaultModel = selected?.values?.model;
   const dirs = [
     ...new Set(
       s.rows
@@ -77,7 +78,7 @@ export function NewSession() {
               cwd,
               ...(restoring ? { sourceId: current.session } : {}),
               settings: {
-                ...(selected?.executionOptions && { execution }),
+                ...(chosen && selected?.executionOptions && { execution }),
                 ...(inherited?.model ? { model: inherited.model } : {}),
                 ...(selected?.serviceTier && inherited?.serviceTier !== undefined
                   ? { serviceTier: inherited.serviceTier }
@@ -175,7 +176,12 @@ export function NewSession() {
             ? t('keep') +
               inherited.model +
               (inherited.reasoningEffort ? ' · ' + inherited.reasoningEffort : '')
-            : t('useTheSelectedDeviceSDefaultModel')}
+            : defaultModel
+              ? t('settingsNewSessionModel', {
+                  model: defaultModel,
+                  effort: selected.values.effort ? ' · ' + selected.values.effort : '',
+                })
+              : t('useTheSelectedDeviceSDefaultModel')}
         </p>
         <${Permission}
           capability=${selected}

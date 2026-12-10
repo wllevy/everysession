@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { Storage } from '../storage.mjs';
 import { createAuth } from './auth.mjs';
+import { hubSettings } from './settings.mjs';
+import { assertUploadSize } from '../shared/settings-policy.mjs';
+import { UI_RELEASE } from '../public/js/release.js';
+import { imageType } from '../public/js/file-types.js';
 import { serveStatic } from './static.mjs';
 import { createDevices } from './devices.mjs';
 import { createSessions } from './sessions.mjs';
@@ -34,6 +38,7 @@ export function createHub(config, deps = {}) {
     for (const res of browsers) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   let devices, sessions;
+  const settings = hubSettings(store, () => devices, emit);
   const handle = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -54,14 +59,21 @@ export function createHub(config, deps = {}) {
         return json(res, { ok: true });
       }
       if (!path.startsWith('/api/')) {
-        if (req.method === 'GET' && serveStatic(root, path, req, res)) return;
+        const staticPath = /^\/settings(?:\/[^/]+){0,2}\/?$/.test(path) ? '/' : path;
+        if (req.method === 'GET' && serveStatic(root, staticPath, req, res)) return;
         return json(res, { ...errorPayload(appError('fileNotFound')) }, 404);
       }
       const token = auth.token(req);
       if (!req.bridge && !store.validLogin(token))
         return json(res, { ...errorPayload(appError('loginRequired')) }, 401);
-      if (path === '/api/logout' && req.method === 'POST') {
-        store.logout(token);
+      if (['/api/logout', '/api/logout-all'].includes(path) && req.method === 'POST') {
+        if (path === '/api/logout-all') {
+          if (req.bridge) throw appError('loginRequired');
+          if ((await body(req)).confirm !== true) throw appError('globalSettingConfirmation');
+          store.logoutAll();
+          for (const browser of browsers) browser.end();
+          browsers.clear();
+        } else store.logout(token);
         res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
         return json(res, { ok: true });
       }
@@ -79,7 +91,9 @@ export function createHub(config, deps = {}) {
       }
       if (path === '/api/status')
         return json(res, {
-          devices: devices.status(),
+          devices: settings.snapshot().devices,
+          version: UI_RELEASE,
+          uploadMiB: settings.uploadMiB(),
           pins: store.prefs().pins || [],
           storage: { used: store.size(), limit: store.limit },
         });
@@ -90,6 +104,9 @@ export function createHub(config, deps = {}) {
           return json(res, await quotas.refresh(force === true, device));
         }
       }
+      if (path === '/api/settings' && req.method === 'GET') return json(res, settings.snapshot());
+      if (path === '/api/settings' && req.method === 'POST')
+        return json(res, settings.save(await body(req, 8192)));
       if (path === '/api/device-proxy' && ['GET', 'POST'].includes(req.method)) {
         const { device, action, id, backend, proxy, credentials, clearSecret, confirmed } =
           req.method === 'GET'
@@ -254,6 +271,7 @@ export function createHub(config, deps = {}) {
       }
       if (path === '/api/upload' && req.method === 'POST') {
         const p = await body(req, 29_000_000);
+        assertUploadSize(p.data, settings.uploadMiB());
         return json(
           res,
           await devices.rpc(
@@ -279,6 +297,18 @@ export function createHub(config, deps = {}) {
         );
         res.setHeader('Content-Length', data.length);
         return res.end(data);
+      }
+      if (path === '/api/preview' && req.method === 'POST') {
+        const p = await body(req, 8192);
+        const kind = imageType(p.path);
+        if (!kind) throw appError('previewUnavailable');
+        const r = await devices.rpc(p.device, p.backend, 'previewFile', {
+          session: p.session,
+          path: p.path,
+        });
+        res.setHeader('Content-Type', kind);
+        res.setHeader('Cache-Control', 'no-store');
+        return res.end(Buffer.from(r.data, 'base64'));
       }
       json(res, { ...errorPayload(appError('endpointNotFound')) }, 404);
     } catch (e) {
@@ -348,6 +378,7 @@ export function createHub(config, deps = {}) {
     server,
     emit,
     onHello: (d, info) => {
+      settings.sync(d);
       for (const b of info.backends) void sessions.refresh(d, b.id);
     },
     onChange: (d, m) => {
@@ -360,6 +391,7 @@ export function createHub(config, deps = {}) {
   const quotas = createQuotas(devices, config);
   const timer = setInterval(() => {
     devices.heartbeat();
+    for (const id of devices.peers.keys()) settings.sync(id);
     auth.cleanup();
     store.pruneJobs();
     for (const res of browsers) res.write(': heartbeat\n\n');

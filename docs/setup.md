@@ -178,13 +178,36 @@ sessions.example.com {
 
 Keep `trustProxy: false` unless a trusted proxy always overwrites `X-Real-IP` with the actual client IP and the Hub port is reachable only by trusted local processes. Through a tunnel the Hub sees a loopback TCP peer, so it cannot tell which local process forwarded the request. With the direct-to-VPS nginx or Caddy example above, set `trustProxy: true` to rate-limit logins per client. With Tailscale Serve or Cloudflare Tunnel, leave it false unless you add a trusted proxy that derives and overwrites this header. When false, requests forwarded from the same peer share a login limit.
 
+## Global settings
+
+Open **Settings and account → Settings** in the sidebar, or go directly to `/settings`. The General and Models pages show which value applies at the selected scope. Reset removes the stored override at that scope. Device configuration takes priority over Hub settings. A backend override takes priority over its device default, followed by the global default and the built-in value. In particular, an explicit `execution` in `agent.json` takes precedence; remove that field if you want the Hub to choose the initial permission mode. Leave `maxExecution` in place to cap permissions on the device.
+
+The device list shows the connector version, Codex transports, desktop IPC availability, and proxy controls. The Hub saves settings while a device is offline and applies them on reconnect. Older connectors continue to work and are marked as needing an update for settings. Updating a setting leaves active turns running.
+
+| Setting                   | Codex 0.175                                                 | Claude Code 2.1.x                                              | Antigravity 1.5.x                                                       |
+| ------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Model and effort defaults | Sent when starting a new thread                             | Passed to the SDK for a new session                            | Set through ACP for a new session                                       |
+| Speed                     | App-server service tier, subject to model support           | SDK Fast mode, when the model supports it                      | ACP does not advertise a speed option                                   |
+| Auto-compaction           | Token limit through the start configuration of a new thread | SDK auto-compaction window in tokens, applied on the next turn | Disabled because the ACP session does not expose a verifiable threshold |
+
+See the [Codex app-server protocol](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server/README.md), [Claude Code environment variables](https://code.claude.com/docs/en/env-vars), [Claude Fast mode](https://code.claude.com/docs/en/fast-mode), and [Antigravity ACP documentation](https://antigravity.google/docs/ide/extensions/acp/). EverySession does not rewrite the agents' configuration files.
+
+Language, theme, default sidebar view, the stop confirmation, the context warning threshold, and automatic image previews apply only in the current browser. Files limits uploads at both the Hub and connector. The default is 20 MiB per file and can be lowered globally. Trash retention is set per device and defaults to seven days. **Account and security** can sign out every browser. The password and device tokens are managed in `hub.json`.
+
+```sh
+everysession-bridge settings get
+everysession-bridge settings set execution ask
+everysession-bridge settings set compactWindow 100000 --device laptop --agent claude
+everysession-bridge settings set compactWindow reset --device laptop --agent claude
+```
+
 ## Security and permissions
 
 A single Hub password grants the ability to run code on every connected device with that device's connector account and backend permissions. The sign-in cookie lasts 30 days. See [SECURITY.md](../SECURITY.md) before allowing remote access.
 
 ### Session permissions
 
-Set `execution` on a backend for the initial choice in a new web session. Each session remembers its own choice on the device. Changes during a turn take effect on the next turn. A session opened elsewhere inherits its existing policy until you choose a mode. Code execution initiated in the terminal continues under the terminal's own settings.
+Set the initial choice for a new web session in General settings or on the backend in `agent.json`. Each session remembers its own choice on the device. Changes during a turn take effect on the next turn. A session opened elsewhere inherits its existing policy until you choose a mode. Code execution initiated in the terminal continues under the terminal's own settings.
 
 | Choice                  | Codex                                                                                                           | Claude Code                                                                                              | Antigravity                                                           |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -202,7 +225,7 @@ Bridge accepts `--permission ask|auto-edit|full` on `new` and `send`. A send wit
 
 Use the session menu to archive, unarchive, or delete. The Archived filter in the sidebar and overview shows archived work. Use **Select sessions** in the sidebar for bulk actions. The connector must be online. Active sessions and sessions with queued work need to finish or be stopped before deletion.
 
-Codex uses the native thread APIs. Claude transcripts and Antigravity conversations are backed up under the connector's `dataDir/trash` before deletion. For native deletion, the connector saves a copy first and the agent removes the original. Trash stays on the device for seven days. Archive is reversible from the web. Recovering deleted files requires access to the device. Bridge supports `archive`, `unarchive`, and `delete --yes` with multiple session references.
+Codex uses the native thread APIs. Claude transcripts and Antigravity conversations are backed up under the connector's `dataDir/trash` before deletion. For native deletion, the connector saves a copy first and the agent removes the original. Trash stays on the device for seven days by default. Archive is reversible from the web. Recovering deleted files requires access to the device. Bridge supports `archive`, `unarchive`, and `delete --yes` with multiple session references.
 
 ## Run as user services on Linux
 

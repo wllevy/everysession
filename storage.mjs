@@ -150,6 +150,49 @@ export class Storage {
         PRAGMA user_version=3;
         COMMIT;`);
     }
+    if (version < 4) {
+      this.db.exec(`BEGIN;
+        CREATE TABLE IF NOT EXISTS hub_settings(device TEXT NOT NULL, backend TEXT NOT NULL,
+          key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(device,backend,key));
+        PRAGMA user_version=4;
+        COMMIT;`);
+    }
+  }
+  getSettings() {
+    const global = Object.create(null);
+    const device = Object.create(null);
+    const backend = Object.create(null);
+    let revision = 0;
+    for (const row of this.db.prepare('SELECT * FROM hub_settings').all()) {
+      const value = JSON.parse(row.value);
+      if (row.key === 'revision') revision = value;
+      else if (!row.device) global[row.key] = value;
+      else if (!row.backend) (device[row.device] ??= Object.create(null))[row.key] = value;
+      else {
+        const byBackend = (backend[row.device] ??= Object.create(null));
+        (byBackend[row.backend] ??= Object.create(null))[row.key] = value;
+      }
+    }
+    return { revision, global, device, backend };
+  }
+  setSetting(device, backend, key, value) {
+    this.db.exec('BEGIN');
+    try {
+      if (value === null)
+        this.db
+          .prepare('DELETE FROM hub_settings WHERE device=? AND backend=? AND key=?')
+          .run(device, backend, key);
+      else
+        this.db
+          .prepare('INSERT OR REPLACE INTO hub_settings VALUES(?,?,?,?)')
+          .run(device, backend, key, JSON.stringify(value));
+      this.db.exec(`INSERT INTO hub_settings VALUES('','','revision','1')
+        ON CONFLICT(device,backend,key) DO UPDATE SET value=CAST(value AS INTEGER)+1`);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   // Clients holding an index older than the epoch must reload it in full.
   resetIndexEpoch() {
@@ -390,6 +433,9 @@ export class Storage {
   }
   logout(token) {
     this.db.prepare('DELETE FROM logins WHERE token=?').run(token);
+  }
+  logoutAll() {
+    this.db.exec('DELETE FROM logins');
   }
   cleanupLogins() {
     this.db.prepare('DELETE FROM logins WHERE expires<?').run(Date.now());

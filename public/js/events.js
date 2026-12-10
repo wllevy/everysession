@@ -35,6 +35,7 @@ export async function connectEvents() {
     }),
   );
   source.addEventListener('devices', guard(syncStatus));
+  source.addEventListener('settings', guard(syncStatus));
   source.addEventListener(
     'index',
     guard(async (e) => {

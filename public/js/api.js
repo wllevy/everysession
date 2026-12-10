@@ -30,8 +30,18 @@ export async function download(target, path) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-export async function upload(target, file) {
-  if (file.size > 20 * 1024 * 1024) throw Error(t('filesAreLimitedTo20Mib'));
+export async function imageBlob(target, path, signal) {
+  const response = await fetch('/api/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...target, path }),
+    signal,
+  });
+  if (!response.ok) throw Error(errorText(await response.json()) || t('requestFailed'));
+  return response.blob();
+}
+export async function upload(target, file, limit = 20) {
+  if (file.size > limit * 1024 * 1024) throw Error(t('settingsUploadExceeded', { limit }));
   const data = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.split(',')[1]);

@@ -412,6 +412,7 @@ export class ClaudeCli extends EventEmitter {
           displayName: name ? name : m.displayName,
           defaultReasoningEffort: '',
           supportedReasoningEfforts: efforts(m.supportedEffortLevels || []),
+          ...(m.supportsFastMode && { serviceTiers: [{ id: 'fast' }] }),
         };
       })
       .filter((m, i, all) => all.findIndex((o) => o.model === m.model) === i);
@@ -460,12 +461,20 @@ export class ClaudeCli extends EventEmitter {
   // The window the CLI measures a model's context against, and where it
   // compacts automatically; cached per model, a failed probe retried later.
   contextWindow(model) {
-    const key = ['default', legacyLabels['legacy.defaultModel']].includes(model) ? '' : model || '';
+    const name = ['default', legacyLabels['legacy.defaultModel']].includes(model)
+      ? ''
+      : model || '';
+    const autoCompactWindow = this.compactWindow;
+    const key = JSON.stringify([name, autoCompactWindow]);
     const cached = this.windows.get(key);
     if (cached && (cached.value || Date.now() - cached.at < 600000)) return cached.promise;
     const entry = { at: Date.now() };
-    entry.promise = this.probe(key ? { model: key } : {}, (q) =>
-      q.getContextUsage({ detail: 'summary' }),
+    entry.promise = this.probe(
+      {
+        ...(name && { model: name }),
+        ...(autoCompactWindow !== undefined && { settings: { autoCompactWindow } }),
+      },
+      (q) => q.getContextUsage({ detail: 'summary' }),
     )
       .then(
         (u) =>
@@ -503,6 +512,17 @@ export class ClaudeCli extends EventEmitter {
     const path = resolve(home(cwd || (source && (await this.summary(source)).cwd)) || '');
     if (!isAbsolute(path) || !(await stat(path).catch(() => null))?.isDirectory())
       throw appError('projectPathRequired');
+    if (settings.serviceTier) {
+      const models = await this.models();
+      const selected = models.find(
+        (m) => m.id === (settings.model || 'default') || m.model === settings.model,
+      );
+      if (
+        settings.serviceTier !== 'fast' ||
+        !selected?.serviceTiers?.some((tier) => tier.id === 'fast')
+      )
+        throw appError('speedUnsupported');
+    }
     const id = randomUUID();
     this.state.sessions[id] = {
       cwd: path,
@@ -514,6 +534,7 @@ export class ClaudeCli extends EventEmitter {
         ? { model: settings.model }
         : {}),
       ...(settings.effort && settings.effort !== 'default' ? { effort: settings.effort } : {}),
+      ...(settings.serviceTier === 'fast' && { fast: true }),
     };
     this.state.requests[requestId] = id;
     this.save();
@@ -531,8 +552,13 @@ export class ClaudeCli extends EventEmitter {
   async send(id, text, inputId, files = [], execution = this.execution) {
     if (execution === null && this.state.sessions[id]?.created) execution = this.execution;
     const permissionMode = execution === 'auto-edit' ? 'acceptEdits' : 'default';
+    const compactWindow = this.compactWindow;
     if (this.closed) throw outcome(appError('connectorStopping'), 'retryable');
     let proc = this.live.get(id);
+    if (proc && !proc.busy && proc.compactWindow !== compactWindow) {
+      await proc.close();
+      proc = undefined;
+    }
     if (!proc && liveProcesses(this.configDir).get(id)?.busy)
       throw outcome(appError('claudeTerminalActive'), 'retryable');
     const content = [
@@ -575,10 +601,17 @@ export class ClaudeCli extends EventEmitter {
           : { sessionId: id };
       const created = new SessionProcess(this, id);
       created.execution = execution || 'default';
+      created.compactWindow = compactWindow;
       const { query } = await this.sdk();
       try {
         created.start(query, {
           ...(await this.options(cwd)),
+          ...((local.fast || compactWindow !== undefined) && {
+            settings: {
+              ...(local.fast && { fastMode: true }),
+              ...(compactWindow !== undefined && { autoCompactWindow: compactWindow }),
+            },
+          }),
           ...continuation,
           ...(execution && { permissionMode }),
           ...(local.model ? { model: local.model } : {}),

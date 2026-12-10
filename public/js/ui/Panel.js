@@ -1,7 +1,7 @@
 import { errorText, t } from '../i18n/index.js';
 import { html, useState, useEffect, useMemo, useRef } from '../../vendor/preact-htm.mjs';
 import { api, download } from '../api.js';
-import { useStore, guard, action, toast, closePanel } from '../store.js';
+import { useStore, guard, action, toast, closePanel, browserPreference } from '../store.js';
 import { targetKey } from '../router.js';
 import { date } from '../format.js';
 import { stateOf, isActive, stateLabel } from '../session-state.js';
@@ -62,6 +62,7 @@ function Files({ target, view }) {
 }
 // Model, effort and speed apply as soon as they change; each change is one action.
 function Settings({ target, thread, capability }) {
+  const warning = useStore((s) => browserPreference(s, 'contextWarning'));
   const claude = capability?.backend === 'claude' || target.backend === 'claude';
   const [models, setModels] = useState([]),
     [value, setValue] = useState({ model: '', effort: claude ? 'default' : '', tier: '' }),
@@ -143,7 +144,7 @@ function Settings({ target, thread, capability }) {
     }
   });
   const busy = status === 'applying',
-    context = contextUsage(thread),
+    context = contextUsage(thread, warning),
     compaction = compactionControls(thread, capability);
   return html`<div class="panel-section">
     <h3>${t('model')}</h3>

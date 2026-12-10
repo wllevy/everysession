@@ -60,8 +60,19 @@ export function projectItem(item, details = false) {
   const out = { id: item.id, type: item.type };
   switch (item.type) {
     case 'userMessage':
-    case 'agentMessage':
-      return { ...out, text: textOf(item), phase: item.phase };
+    case 'agentMessage': {
+      const images =
+        item.images ||
+        (Array.isArray(item.content) ? item.content : [])
+          .filter((part) => part.type === 'localImage' && typeof part.path === 'string')
+          .map((part) => part.path);
+      return {
+        ...out,
+        text: textOf(item),
+        phase: item.phase,
+        ...(images.length && { images: images.slice(0, 8) }),
+      };
+    }
     case 'commandExecution':
       Object.assign(out, {
         command: item.command,

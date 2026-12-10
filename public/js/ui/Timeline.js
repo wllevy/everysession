@@ -8,6 +8,8 @@ import {
   useState,
 } from '../../vendor/preact-htm.mjs';
 import { createMarkdown } from '../markdown.js';
+import { attachmentImages, imageType } from '../file-types.js';
+import { ImagePreview } from './ImagePreview.js';
 import { openFile } from './FileActions.js';
 import { mergeTurns, layoutTurn } from '../timeline.js';
 import { label, date, duration } from '../format.js';
@@ -22,20 +24,23 @@ let renderer;
 export const markdown = () => renderer || (renderer = createMarkdown(window.markdownit));
 export function Markdown({ text, target }) {
   const content = useMemo(() => markdown().render(text), [text]);
+  const images = useMemo(() => markdown().files(text).filter(imageType).slice(0, 8), [text]);
   return html`<div
-    class="markdown"
-    dangerouslySetInnerHTML=${{ __html: content }}
-    onClick=${guard(async (e) => {
-      const copy = e.target.closest('.copy-code');
-      if (copy) return copyText(copy.parentElement.querySelector('pre')?.textContent || '');
-      const link = e.target.closest('[data-file]');
-      if (link) {
-        e.preventDefault();
-        e.stopPropagation();
-        openFile(target, link.dataset.file, link);
-      }
-    })}
-  />`;
+      class="markdown"
+      dangerouslySetInnerHTML=${{ __html: content }}
+      onClick=${guard(async (e) => {
+        const copy = e.target.closest('.copy-code');
+        if (copy) return copyText(copy.parentElement.querySelector('pre')?.textContent || '');
+        const link = e.target.closest('[data-file]');
+        if (link) {
+          e.preventDefault();
+          e.stopPropagation();
+          openFile(target, link.dataset.file, link);
+        }
+      })}
+    />
+    ${target?.session &&
+    images.map((path) => html`<${ImagePreview} key=${path} target=${target} path=${path} />`)}`;
 }
 function UserText({ text }) {
   return String(text || '')
@@ -60,6 +65,9 @@ function Turn({ turn, target, activity, canItems, backendName, sent }) {
     prompt.origin !== 'notification' &&
     html`<div class="user-message">
       <${UserText} text=${prompt.text || prompt.content?.map((c) => c.text).join('\n')} />
+      ${[...new Set([...(prompt.images || []), ...attachmentImages(prompt.text)])]
+        .slice(0, 8)
+        .map((path) => html`<${ImagePreview} key=${path} target=${target} path=${path} />`)}
     </div>`}
     <div class="answer-header">
       ${turn.status === 'inProgress' && html`<span class="state-dot running"></span>`}

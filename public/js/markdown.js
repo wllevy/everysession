@@ -46,6 +46,15 @@ export function createMarkdown(factory) {
     }
     return original(tokens, idx, options, env, self);
   };
+  md.renderer.rules.image = (tokens, idx) => {
+    const token = tokens[idx];
+    const url = token.attrGet('src');
+    const label = escapeHtml(token.content || url);
+    const path = localPath(url);
+    return path
+      ? `<a class="file-link" href="#" data-file="${escapeHtml(withoutLine(decodeSafe(path)))}">${label}</a>`
+      : `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  };
   const inlineCode = md.renderer.rules.code_inline;
   md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
     const code = inlineCode(tokens, idx, options, env, self),
@@ -91,8 +100,8 @@ export function createMarkdown(factory) {
       const tokens = md.parse(String(text || ''), {});
       for (const block of tokens)
         for (const t of block.children || [])
-          if (t.type === 'link_open') {
-            const p = localPath(t.attrGet('href'));
+          if (t.type === 'link_open' || t.type === 'image') {
+            const p = localPath(t.attrGet(t.type === 'image' ? 'src' : 'href'));
             if (p) paths.push(withoutLine(decodeSafe(p)));
           } else if (t.type === 'code_inline') {
             const p = codePath(t.content);

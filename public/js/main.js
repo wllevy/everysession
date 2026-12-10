@@ -9,7 +9,7 @@ import { Inbox } from './ui/Inbox.js';
 import { Session } from './ui/Session.js';
 import { Panel } from './ui/Panel.js';
 import { NewSession } from './ui/NewSession.js';
-import { DeviceProxyPopup } from './ui/DeviceProxy.js';
+import { SettingsPage } from './ui/SettingsPage.js';
 import { FilePopover } from './ui/FileActions.js';
 import { routeTo, targetKey } from './router.js';
 function App() {
@@ -19,7 +19,6 @@ function App() {
     route: s.route,
     newSession: s.newSession,
     devicePopup: s.devicePopup,
-    proxyPopup: s.proxyPopup,
   }));
   useEffect(() => {
     void syncStatus()
@@ -32,6 +31,8 @@ function App() {
   }, [s.auth]);
   if (s.auth === false) return html`<${Login} /><${Toasts} />`;
   if (s.auth === null) return html`<div class="loading-page">${t('connecting')}</div>`;
+  if (s.route.settings)
+    return html`<${SettingsPage} route=${s.route} /><${StatusNotices} /><${Toasts} />`;
   return html`<div
       class=${'app-shell ' +
       (s.route.session ? 'has-session' : 'is-overview') +
@@ -44,7 +45,7 @@ function App() {
       </div>
     </div>
     ${s.newSession && html`<${NewSession} />`}${s.devicePopup && html`<${DevicePopup} />`}
-    ${s.proxyPopup && html`<${DeviceProxyPopup} />`}<${FilePopover} />
+    <${FilePopover} />
     <${StatusNotices} /><${Toasts} />`;
 }
 const narrow = matchMedia('(max-width: 699px)');
@@ -61,7 +62,6 @@ window.addEventListener('keydown', (e) => {
     if (s.menu) setState({ menu: null });
     else if (s.newSession) setState({ newSession: false });
     else if (s.devicePopup) setState({ devicePopup: false });
-    else if (s.proxyPopup) setState({ proxyPopup: false });
     else if (s.route.panel) closePanel();
   }
   if (e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {

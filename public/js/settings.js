@@ -48,7 +48,7 @@ export function compactionControls(thread, capability) {
 }
 // Context in use against the model's window. `high` once the use reaches 80%
 // of the point where the agent compacts (or of the window).
-export function contextUsage(thread) {
+export function contextUsage(thread, warning = 80) {
   const c = thread?.context;
   if (!c) return null;
   if (c.compacted) return { short: t('compacted'), detail: t('compactionUsageHint') };
@@ -62,6 +62,6 @@ export function contextUsage(thread) {
         ? ' / ' + tokens(c.window) + '（' + Math.round((c.used / c.window) * 100) + '%）'
         : '') +
       (c.autoCompact ? t('compactionAt', { tokens: tokens(c.autoCompact) }) : ''),
-    high: !!limit && c.used / limit >= 0.8,
+    high: !!limit && c.used / limit >= warning / 100,
   };
 }

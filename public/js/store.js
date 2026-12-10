@@ -31,12 +31,11 @@ let state = {
   rows: cachedIndex?.rows || [],
   synced: false,
   tasks: [],
-  route: parseRoute(location.hash),
+  route: parseRoute(location.hash, location.pathname),
   views: {},
   toasts: [],
   newSession: false,
   devicePopup: false,
-  proxyPopup: false,
   menu: null,
   fileMenu: null,
   limits: {},
@@ -46,7 +45,16 @@ let state = {
   listBy: saved('list-by', 'time'),
   sidebarWidth: saved('sidebar-width', null),
   theme: saved('theme', 'auto'),
+  browserSettings: saved('browser-settings', {}),
+  uploadMiB: 20,
 };
+export const browserDefaults = { imagePreview: true, confirmStop: true, contextWarning: 80 };
+export function setBrowserSettings(patch) {
+  const browserSettings = { ...state.browserSettings, ...patch };
+  persist('browser-settings', browserSettings);
+  setState({ browserSettings });
+}
+export const browserPreference = (s, key) => s.browserSettings[key] ?? browserDefaults[key];
 const listeners = new Set();
 export const getState = () => state;
 export function setState(patch) {
@@ -163,8 +171,8 @@ export function mergeIndex(delta) {
   saveIndex();
 }
 export async function syncStatus() {
-  const { devices, storage, pins } = await api('status');
-  setState({ devices, storage, pins, auth: true });
+  const { devices, storage, pins, version, uploadMiB } = await api('status');
+  setState({ devices, storage, pins, version, uploadMiB: uploadMiB ?? 20, auth: true });
 }
 export async function syncIndex(full = false) {
   const r = await api('sessions' + (indexSince && !full ? '?since=' + indexSince : ''));
@@ -392,7 +400,7 @@ export function closePanel() {
   else location.replace(routeTo(state.route));
 }
 window.addEventListener('hashchange', () => {
-  const route = parseRoute(location.hash),
+  const route = parseRoute(location.hash, location.pathname),
     changed = targetKey(route) !== targetKey(state.route);
   if (!route.panel || changed) panelPushed = false;
   else if (!state.route.panel) panelPushed = true;

@@ -1,8 +1,6 @@
 import { t } from '../i18n/index.js';
 import { html, useEffect, useState } from '../../vendor/preact-htm.mjs';
 import { api } from '../api.js';
-import { IconButton } from '../icons.js';
-import { setState, useStore } from '../store.js';
 
 const proxyTypes = () => ({ direct: t('direct'), ssh: 'SSH', socks5: 'SOCKS5', http: 'HTTP' });
 
@@ -27,7 +25,7 @@ async function seal(credentials, key) {
   };
 }
 
-function ProxyDevice({ device }) {
+export function ProxyDevice({ device }) {
   const types = proxyTypes();
   const [status, setStatus] = useState(null);
   const [backend, setBackend] = useState('');
@@ -313,46 +311,5 @@ function ProxyDevice({ device }) {
     html`<p role=${message.error ? 'alert' : 'status'} class=${message.error ? 'error' : 'sub'}>
       ${message.text}
     </p>`}
-  </div>`;
-}
-
-export function DeviceProxyPopup() {
-  const { devices, filtered } = useStore((s) => ({
-    devices: s.devices,
-    filtered: s.filter.device,
-  }));
-  const [selected, setSelected] = useState('');
-  const device =
-    devices.find((d) => d.id === (selected || filtered)) ||
-    devices.find((d) => d.online) ||
-    devices[0];
-  const close = () => setState({ proxyPopup: false });
-  return html`<div class="modal-backdrop" onClick=${close}>
-    <section
-      class="modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label=${t('deviceProxy')}
-      onClick=${(e) => e.stopPropagation()}
-    >
-      <header>
-        <h2>${t('deviceProxy')}</h2>
-        <${IconButton} name="close" label=${t('close')} onClick=${close} />
-      </header>
-      ${device
-        ? html`<label>
-              ${t('devices')}
-              <select value=${device.id} onChange=${(e) => setSelected(e.target.value)} autofocus>
-                ${devices.map(
-                  (item) =>
-                    html`<option key=${item.id} value=${item.id}>
-                      ${item.name}${item.online ? '' : t('offline4')}
-                    </option>`,
-                )}
-              </select>
-            </label>
-            <${ProxyDevice} key=${device.id} device=${device} />`
-        : html`<p class="sub">${t('noDevices')}</p>`}
-    </section>
   </div>`;
 }

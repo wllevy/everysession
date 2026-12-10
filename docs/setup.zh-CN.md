@@ -174,13 +174,36 @@ sessions.example.com {
 
 默认保留 `trustProxy: false`。只有可信代理会用实际客户端 IP 覆盖每个请求的 `X-Real-IP`，且 Hub 端口只能由可信本机进程访问时，才设为 `true`。通过隧道时 Hub 只看到回环地址，无法辨别是谁转发了请求。客户端直接连到上述 VPS 的 nginx 或 Caddy 时可以打开，按客户端 IP 分别限流。使用 Tailscale Serve 或 Cloudflare Tunnel 时，默认保持关闭。如需打开，先加一层能验证来源并覆盖该头的可信代理。关闭时，同一个 TCP 对端共享登录限额。
 
+## 全局设置
+
+在侧栏打开「设置与账户 → 设置」，也可以直接访问 `/settings`。常规和模型页会显示当前作用范围和生效值。「恢复默认」会移除当前范围的覆盖。设备配置优先于 Hub 设置，Hub 内依次应用后端覆盖、设备默认值、全局默认值和内置值。如果 `agent.json` 显式设置了 `execution`，它优先决定新会话的默认权限。需要交给 Hub 管理时，可移除这个字段，保留 `maxExecution` 来限制设备上的最高权限。
+
+设备列表显示连接器版本、Codex 传输方式、桌面 IPC 是否可用，并提供现有的代理管理。设备离线时，Hub 保存设置，等它重新连接再同步。旧连接器照常工作，设置页会提示需要升级。修改设置时，正在运行的轮次可以继续。
+
+| 设置               | Codex 0.175                     | Claude Code 2.1.x                        | Antigravity 1.5.x                  |
+| ------------------ | ------------------------------- | ---------------------------------------- | ---------------------------------- |
+| 默认模型和思考强度 | 新建线程时提交                  | 新建会话时传给 SDK                       | 新建会话时传给 ACP                 |
+| 速度档             | app-server 服务档位，取决于模型 | 模型支持时用 SDK 的 Fast 模式            | ACP 未提供速度选项                 |
+| 自动压缩           | 新建线程时传入 token 阈值       | 用 SDK 配置压缩窗口（token），下一轮生效 | ACP 会话没有可验证的阈值，此项禁用 |
+
+见 [Codex app-server 协议](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server/README.md)、[Claude Code 环境变量](https://code.claude.com/docs/en/env-vars)、[Claude Fast 模式](https://code.claude.com/docs/en/fast-mode)和 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)。EverySession 不会改写 Agent 自己的配置文件。
+
+语言、主题、默认侧栏视图、停止前确认、上下文提醒阈值和自动图片预览只在当前浏览器生效。上传上限由 Hub 和连接器分别校验，默认每个文件 20 MiB，可在全局调低。回收站保留期按设备设置，默认七天。可以在「账户与安全」退出所有浏览器的登录，口令和设备令牌在 `hub.json` 管理。
+
+```sh
+everysession-bridge settings get
+everysession-bridge settings set execution ask
+everysession-bridge settings set compactWindow 100000 --device laptop --agent claude
+everysession-bridge settings set compactWindow reset --device laptop --agent claude
+```
+
 ## 权限与安全
 
 一个 Hub 口令允许访问所有连接设备的文件和会话，并以连接器用户及后端配置的权限执行代码。登录 Cookie 有效期为 30 天。详见 [安全说明](../SECURITY.md)。
 
 ### 会话权限
 
-后端的 `execution` 决定网页新建会话的初始档位。连接器按会话记住选择，运行中改档从下一轮生效。其他客户端发起的会话沿用原有策略，直到网页或 bridge 为它选了档位。终端发起的轮次仍由终端自己的设置控制。
+在常规设置或 `agent.json` 的后端配置中选择网页新建会话的初始档位。连接器按会话记住选择，运行中改档从下一轮生效。其他客户端发起的会话沿用原有策略，直到网页或 bridge 为它选了档位。终端发起的轮次仍由终端自己的设置控制。
 
 | 档位                    | Codex                                                      | Claude Code                                                           | Antigravity                                               |
 | ----------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
@@ -198,7 +221,7 @@ Bridge 的 `new` 和 `send` 支持 `--permission ask|auto-edit|full`。显式带
 
 会话右上角菜单支持归档、取消归档和删除。「已归档」筛选可在侧栏和概览打开。侧栏的「选择会话」可批量操作。管理时连接器须在线，删除前先完成或停止运行及排队中的任务。
 
-Codex 使用原生线程接口。删除前会在连接器的 `dataDir/trash` 下保留文件。走原生删除时先备份一份，再由 Agent 删除原件。恢复文件留在设备上七天。网页可撤销归档，删除后的文件需要在设备上手动恢复。Bridge 的 `archive`、`unarchive` 和 `delete --yes` 支持传入多个会话。
+Codex 使用原生线程接口。删除前会在连接器的 `dataDir/trash` 下保留文件。走原生删除时先备份一份，再由 Agent 删除原件。恢复文件默认留在设备上七天。网页可撤销归档，删除后的文件需要在设备上手动恢复。Bridge 的 `archive`、`unarchive` 和 `delete --yes` 支持传入多个会话。
 
 ## 使用 systemd 用户服务
 

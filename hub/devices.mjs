@@ -107,6 +107,7 @@ export function createDevices({
               name: config.devices[id].name,
               protocol: m.protocol,
               agentVersion: m.agentVersion,
+              ...(m.settings === true && { settings: true }),
               proxy: m.proxy === true,
               backends: m.backends || [],
               push: m.push || [],
@@ -114,10 +115,10 @@ export function createDevices({
             const registry = store.prefs().deviceRegistry || {};
             registry[id] = { ...peer.info, lastSeen: peer.lastSeen };
             store.pref('deviceRegistry', registry);
+            onHello(id, peer.info);
             for (const j of store.jobs().filter((j) => j.device === id && j.state === 'queued'))
               void dispatch(j);
             emit('devices', {});
-            onHello(id, peer.info);
           } else if (m.type === 'result') {
             const p = pending.get(m.id);
             if (p?.device === id) {

@@ -20,6 +20,8 @@ Sessions use the permission policy configured on their device.
   everysession-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--permission ask|auto-edit|full] [--file path]... [--wait]
   everysession-bridge send <session> <prompt|-> [--permission ask|auto-edit|full] [--file path]... [--wait]
   everysession-bridge settings <session> [--model m] [--effort e]
+  everysession-bridge settings get [device] [agent]
+  everysession-bridge settings set <key> <value|reset> [--device device] [--agent agent] [--yes]
   everysession-bridge archive <session>...
   everysession-bridge unarchive <session>...
   everysession-bridge delete <session>... --yes
@@ -98,6 +100,14 @@ async function call(path, data, raw = false) {
 // ---------- lookups ----------
 const AGENT_ALIAS = { agy: 'antigravity', gemini: 'antigravity', cc: 'claude' };
 const agentName = (id) => (id === 'antigravity' ? 'agy' : id);
+function findBackend(device, agent) {
+  const want = AGENT_ALIAS[agent] || agent;
+  return (
+    device.backends.find((b) => b.id === agent) ||
+    device.backends.find((b) => b.id === want) ||
+    device.backends.find((b) => b.backend === want)
+  );
+}
 let statusCache;
 const status = async () => (statusCache ??= await call('status'));
 async function agentOf(device, agent) {
@@ -106,8 +116,7 @@ async function agentOf(device, agent) {
     throw new Exit(
       `Unknown device ${device}. Available: ${(await status()).devices.map((x) => x.id).join(', ')}`,
     );
-  const want = AGENT_ALIAS[agent] || agent;
-  const b = d.backends.find((x) => x.id === want) || d.backends.find((x) => x.backend === want);
+  const b = findBackend(d, agent);
   if (!b)
     throw new Exit(
       `Device ${device} has no ${agent} backend. Available: ${d.backends.map((x) => agentName(x.id)).join(', ') || '(device offline)'}`,
@@ -207,7 +216,9 @@ async function upload(target, file) {
   const path = resolve(file);
   if (!existsSync(path)) throw new Exit('Local file not found: ' + path);
   const data = readFileSync(path);
-  if (data.length > 20 * 1024 * 1024) throw new Exit('Files are limited to 20 MiB: ' + path);
+  const limit = (await status()).uploadMiB ?? 20;
+  if (data.length > limit * 1024 * 1024)
+    throw new Exit('Files are limited to ' + limit + ' MiB: ' + path);
   const r = await call('upload', {
     device: target.device,
     backend: target.backend,
@@ -565,6 +576,40 @@ const commands = {
     return watch(await sessionOf(pos[0]), timeout());
   },
   async settings() {
+    if (pos[0] === 'get') {
+      const view = await call('settings');
+      const device = pos[1] && view.devices.find((d) => d.id === pos[1]);
+      if (pos[1] && !device) throw new Exit('Unknown device ' + pos[1]);
+      const backend = pos[2] && device && findBackend(device, pos[2]);
+      if (pos[2] && !backend) throw new Exit('Unknown backend ' + pos[2]);
+      console.log(JSON.stringify(backend || device || view, null, 2));
+      return;
+    }
+    if (pos[0] === 'set') {
+      const [, key, input] = pos;
+      if (!key || input === undefined || (flags.agent && !flags.device))
+        usage('settings set <key> <value|reset> [--device device] [--agent agent] [--yes]');
+      const target = flags.agent ? await agentOf(flags.device, flags.agent) : null;
+      const value =
+        input === 'reset'
+          ? null
+          : key === 'execution'
+            ? permissions.get(input) || input
+            : ['uploadMiB', 'trashDays', 'compactTokens', 'compactWindow'].includes(key)
+              ? Number(input)
+              : input;
+      if (typeof value === 'number' && !Number.isFinite(value))
+        throw new Exit('Expected a number for ' + key);
+      const saved = await call('settings', {
+        key,
+        value,
+        device: flags.device,
+        backend: target?.backend,
+        confirm: !!flags.yes,
+      });
+      console.log(JSON.stringify(saved, null, 2));
+      return;
+    }
     const target = await sessionOf(pos[0]);
     if (!(flags.model || flags.effort)) usage('settings <session> [--model m] [--effort e]');
     const { id } = await action(target, 'settings', {

@@ -648,6 +648,15 @@ export class AgyClient extends EventEmitter {
     this.save();
     return this.thread(id);
   }
+  async configureModel(conn, sessionId, { model, effort }) {
+    for (const [configId, value] of [
+      ['model', model],
+      ['thought_level', effort],
+    ]) {
+      if (value && value !== 'default')
+        await conn.call('session/set_config_option', { sessionId, configId, value });
+    }
+  }
   async create({ cwd, settings = {} }, requestId) {
     const prior = this.state.requests[requestId];
     if (prior) return { id: prior, ...this.thread(prior) };
@@ -657,6 +666,12 @@ export class AgyClient extends EventEmitter {
     const conn = await this.connection((settings.execution ?? this.execution) === 'yolo');
     const r = await conn.call('session/new', { cwd: path, mcpServers: [] });
     this.remember(r);
+    try {
+      await this.configureModel(conn, r.sessionId, settings);
+    } catch (error) {
+      await conn.call('session/close', { sessionId: r.sessionId }).catch(() => {});
+      throw outcome(appError('agySettingsFailed', { detail: errorPayload(error) }), 'rejected');
+    }
     this.state.sessions[r.sessionId] = {
       cwd: path,
       created: Date.now(),
@@ -722,18 +737,7 @@ export class AgyClient extends EventEmitter {
             sessionId: agentId,
             modeId: execution === 'auto-edit' ? 'accept-edits' : 'default',
           });
-        if (local.model)
-          await conn.call('session/set_config_option', {
-            sessionId: agentId,
-            configId: 'model',
-            value: local.model,
-          });
-        if (local.effort)
-          await conn.call('session/set_config_option', {
-            sessionId: agentId,
-            configId: 'thought_level',
-            value: local.effort,
-          });
+        await this.configureModel(conn, agentId, local);
       } catch (e) {
         void conn.call('session/close', { sessionId: agentId }).catch(() => {});
         this.release(conn);

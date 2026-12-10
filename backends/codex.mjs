@@ -315,9 +315,10 @@ export class CodexBackend extends Backend {
   async create(args, id) {
     const result = await super.create(args, id);
     if (this.nativeInput && own(args.settings, 'serviceTier'))
-      await this.settings(result.id || result.thread?.id, {
-        serviceTier: args.settings.serviceTier,
-      });
+      this.tiers.set(
+        result.id || result.thread?.id,
+        result.serviceTier ?? args.settings.serviceTier,
+      );
     return result;
   }
   async respond(id, actionId, answer) {

@@ -1,12 +1,13 @@
-import { t, locale, setLocale } from '../i18n/index.js';
+import { settingsUrl } from '../router.js';
+import { t } from '../i18n/index.js';
 import { html, useState, useEffect } from '../../vendor/preact-htm.mjs';
 import { api } from '../api.js';
-import { useStore, setState, setFilter, guard, dismiss, changeTheme } from '../store.js';
+import { useStore, setState, setFilter, guard, dismiss } from '../store.js';
 import { date, releaseIn } from '../format.js';
 import { UI_RELEASE } from '../release.js';
 import { IconButton } from '../icons.js';
-import { connectEvents, disconnectEvents } from '../events.js';
-import { Menu, MenuItem, MenuSeparator, MenuNote } from './Menu.js';
+import { connectEvents } from '../events.js';
+import { Menu, MenuItem, MenuNote } from './Menu.js';
 export function Login() {
   const [password, setPassword] = useState(''),
     [busy, setBusy] = useState(false),
@@ -120,53 +121,11 @@ export function StatusNotices() {
   </div>`;
 }
 export function AppMenu({ placement = 'up' }) {
-  const theme = useStore((s) => ({ theme: s.theme })).theme;
+  const device = useStore((s) => s.filter.device);
   return html`<${Menu} id="app" label=${t('settingsAndAccount')} placement=${placement}>
-    <${MenuNote}>${t('language')}<//>
-    ${[
-      ['en', 'localeEnglish'],
-      ['zh-CN', 'localeChinese'],
-    ].map(
-      ([id, label]) =>
-        html`<${MenuItem}
-          key=${id}
-          label=${t(label)}
-          checked=${locale() === id}
-          onClick=${() => {
-            setLocale(id);
-            setState({ language: id });
-          }}
-        />`,
-    )}
-    <${MenuNote}>${t('appearance')}<//>
-    ${[
-      ['auto', t('system')],
-      ['light', t('light')],
-      ['dark', t('dark')],
-    ].map(
-      ([value, text]) =>
-        html`<${MenuItem}
-          key=${value}
-          label=${text}
-          checked=${theme === value}
-          onClick=${() => changeTheme(value)}
-        />`,
-    )}
-    <${MenuSeparator} />
-    <${MenuItem}
-      icon="monitor"
-      label=${t('deviceProxy')}
-      onClick=${() => setState({ proxyPopup: true })}
-    />
-    <${MenuItem}
-      icon="logout"
-      label=${t('signOut')}
-      onClick=${guard(async () => {
-        await api('logout', {});
-        disconnectEvents();
-        setState({ auth: false });
-      })}
-    />
+    <${MenuItem} icon="settings" label=${t('settingsTitle')} href="/settings" />
+    <${MenuItem} icon="monitor" label=${t('deviceProxy')} href=${settingsUrl('devices', device)} />
+    <${MenuItem} icon="logout" label=${t('settingsSection.security')} href="/settings/security" />
     <${MenuNote}>${t('webVersion', { version: UI_RELEASE })}<//>
   <//>`;
 }

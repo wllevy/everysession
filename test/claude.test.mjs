@@ -423,7 +423,7 @@ test('the connector reports Claude submissions through to completion', async () 
     const hello = messages.find((m) => m.type === 'hello').backends[0];
     assert.equal(hello.respond, true);
     assert.equal(hello.executionMode, 'default');
-    assert.deepEqual(hello.methods, ['index', 'live', 'history', 'locate', 'quota']);
+    assert.deepEqual(hello.methods, ['index', 'live', 'history', 'locate', 'previewFile', 'quota']);
     const call = (method, args, rid = 'r-' + Math.random()) => {
       socket.send(JSON.stringify({ type: 'request', id: rid, backend: 'claude', method, args }));
       return until(() => messages.some((m) => m.type === 'result' && m.id === rid)).then(() =>
@@ -448,6 +448,48 @@ test('the connector reports Claude submissions through to completion', async () 
     child.kill();
     wss.close();
     await new Promise((r) => child.once('exit', r));
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+});
+
+test('Claude applies model and Fast defaults and reloads a compact threshold on the next turn', async () => {
+  const w = workspace();
+  const launches = [];
+  const backend = new ClaudeBackend({ id: 'claude', configDir: w.config }, w.data, {
+    ...fake,
+    query(args) {
+      const { options } = args;
+      if (options.sessionId || options.resume)
+        launches.push([
+          options.sessionId || options.resume,
+          options.model,
+          options.effort,
+          options.settings?.fastMode,
+          options.settings?.autoCompactWindow,
+        ]);
+      return fake.query(args);
+    },
+  });
+  try {
+    backend.client.catalog = {
+      at: Date.now(),
+      models: [{ id: 'test-opus', serviceTiers: [{ id: 'fast' }] }],
+    };
+    backend.applyHubSettings({
+      backend: { model: 'test-opus', effort: 'low', serviceTier: 'fast', compactWindow: 100000 },
+    });
+    const { id } = await backend.createSession({ cwd: w.cwd }, 'policy-create');
+    await backend.client.send(id, 'first', 'policy-first');
+    await settled(backend.client, 'policy-first');
+    backend.applyHubSettings({ backend: { compactWindow: 200000 } });
+    await backend.client.send(id, 'second', 'policy-second');
+    await settled(backend.client, 'policy-second');
+    assert.deepEqual(launches, [
+      [id, 'test-opus', 'low', true, 100000],
+      [id, 'test-opus', 'low', true, 200000],
+    ]);
+  } finally {
+    await backend.close();
     rmSync(w.dir, { recursive: true, force: true });
   }
 });

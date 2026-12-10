@@ -2,7 +2,16 @@ import { Permission } from './Permission.js';
 import { t } from '../i18n/index.js';
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.mjs';
 import { upload } from '../api.js';
-import { action, guard, toast, saved, persist } from '../store.js';
+import {
+  action,
+  guard,
+  toast,
+  saved,
+  persist,
+  getState,
+  useStore,
+  browserPreference,
+} from '../store.js';
 import { routeTo, targetKey } from '../router.js';
 import { Icon, IconButton } from '../icons.js';
 import { effortLabel, speedLabel, contextUsage } from '../settings.js';
@@ -28,6 +37,7 @@ export function useDraft(target) {
 }
 const touch = matchMedia('(hover: none)');
 export function Composer({ target, thread, online, running, nativeInput, pending, capability }) {
+  const warning = useStore((s) => browserPreference(s, 'contextWarning'));
   const [draft, change] = useDraft(target),
     [busy, setBusy] = useState(false),
     [uploading, setUploading] = useState(false),
@@ -70,7 +80,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
     setUploading(true);
     try {
       for (const f of files) {
-        const result = await upload(target, f);
+        const result = await upload(target, f, getState().uploadMiB);
         const current = saved('draft:' + targetKey(target), { files: [] });
         change({ files: [...current.files, { ...result, mime: f.type }], requestId: null });
       }
@@ -91,7 +101,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
     void uploadFiles(files);
   };
   const stop = guard(async () => {
-    if (Date.now() > confirm) {
+    if (browserPreference(getState(), 'confirmStop') && Date.now() > confirm) {
       setConfirm(Date.now() + 3000);
       setTimeout(() => setConfirm(0), 3000);
       return;
@@ -117,7 +127,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
   const model = [thread?.model, effortLabel(thread, target.backend), speedLabel(thread)]
     .filter(Boolean)
     .join(' · ');
-  const context = contextUsage(thread);
+  const context = contextUsage(thread, warning);
   return html`<div class="composer-area">
     ${hint && html`<p class="composer-hint">${hint}</p>`}
     <div

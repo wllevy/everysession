@@ -76,7 +76,7 @@ export async function trashSession(directory, backend, id, { files = [], state }
   }
 }
 
-export async function pruneTrash(directory, now = Date.now()) {
+export async function pruneTrash(directory, now = Date.now(), days = 7) {
   const path = join(directory, 'trash');
   const files = await readdir(path, { withFileTypes: true }).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
@@ -86,7 +86,9 @@ export async function pruneTrash(directory, now = Date.now()) {
     files
       .filter((entry) => {
         const created = /^(\d{13})-[\da-f-]{36}$/.exec(entry.name);
-        return entry.isDirectory() && created && now - Number(created[1]) >= trashRetention;
+        return (
+          entry.isDirectory() && created && now - Number(created[1]) >= (trashRetention / 7) * days
+        );
       })
       .map((entry) => rm(join(path, entry.name), { recursive: true, force: true })),
   );

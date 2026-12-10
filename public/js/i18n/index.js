@@ -27,12 +27,15 @@ if (typeof document !== 'undefined') document.documentElement.lang = current;
 export const locale = () => current;
 export const legacyDefaultModel = zh['legacy.defaultModel'];
 export function setLocale(next) {
+  const automatic = next === 'auto';
+  if (automatic) next = browserLocale(browsers);
   if (next !== 'en' && next !== 'zh-CN') return;
   current = next;
   if (typeof document !== 'undefined') {
     document.documentElement.lang = next;
     try {
-      localStorage.setItem(storageKey, next);
+      if (automatic) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, next);
     } catch {}
   }
 }
