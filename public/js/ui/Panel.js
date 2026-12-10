@@ -1,4 +1,4 @@
-import { t } from '../i18n/index.js';
+import { errorText, t } from '../i18n/index.js';
 import { html, useState, useEffect, useMemo, useRef } from '../../vendor/preact-htm.mjs';
 import { api, download } from '../api.js';
 import { useStore, guard, action, toast, closePanel } from '../store.js';
@@ -280,12 +280,14 @@ export function Panel() {
           : target.panel === 'queue'
             ? html`<${TaskList} target=${target} all />`
             : target.panel === 'settings'
-              ? html`<${Settings}
-                  key=${targetKey(target)}
-                  target=${target}
-                  thread=${view.live?.thread}
-                  capability=${s.capability}
-                />`
+              ? view.live?.thread?.readOnly
+                ? html`<p class="sub">${errorText({ code: 'codexDesktopReadOnly' })}</p>`
+                : html`<${Settings}
+                    key=${targetKey(target)}
+                    target=${target}
+                    thread=${view.live?.thread}
+                    capability=${s.capability}
+                  />`
               : target.panel === 'quota'
                 ? html`<${Quotas} key=${target.device} device=${target.device} />`
                 : html`<${Info} target=${target} thread=${view.live?.thread} row=${s.row} />`}

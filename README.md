@@ -46,13 +46,13 @@ Hub and connector data default to separate subdirectories of `~/.local/share/eve
 
 ### Codex transports
 
-Set `transport` on a Codex backend in `agent.json`. The sample explicitly selects the Linux mode. Omit the field to use the platform default.
+Set `transport` on a Codex backend in `agent.json`. Omit it to use the shared daemon.
 
-| Transport | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `daemon`  | Default on Linux and macOS. Connects by WebSocket over the Unix socket at `~/.codex/app-server-control/app-server-control.sock` (under `CODEX_HOME` when set). Use `socketPath` for an alternative socket. If the socket is missing, the connector attempts `codex app-server daemon start` with the backend environment. Starting uses the socket under the configured Codex home. Set `daemonAutoStart: false` when another service owns the daemon lifecycle.             |
-| `desktop` | Default on Windows. Experimental support for the private named-pipe protocol. The connector uses stdio for saved history and its own work. It uses the desktop owner's pipe for live state, input, settings, stopping and native questions. Desktop upgrades can change the protocol. To compact a desktop-owned thread or answer approvals that the pipe does not expose, use the desktop app. Set `command` or `EVERYSESSION_CODEX_EXECUTABLE` if Codex cannot be located. |
-| `stdio`   | Runs a standalone local app-server. Use it for an independent session process or as a fallback if the daemon or desktop IPC is unavailable.                                                                                                                                                                                                                                                                                                                                  |
+| Transport | Behavior                                                                                                                                                                                                                                                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `daemon`  | Default on Linux, macOS and Windows. Uses WebSocket over the control socket under `CODEX_HOME`, usually `~/.codex/app-server-control/app-server-control.sock`. The connector can start the local daemon using the backend environment. Set `daemonAutoStart: false` when another service manages it. Use `socketPath` to connect to a custom endpoint. |
+| `desktop` | Explicit experimental option for the private desktop IPC protocol. Uses a standalone app-server for saved history and connector-owned turns. Use the desktop app for desktop approvals or compaction.                                                                                                                                                  |
+| `stdio`   | Runs a standalone app-server for connector-owned sessions and provides a fallback when the shared daemon is unavailable.                                                                                                                                                                                                                               |
 
 For a terminal session you also want to control from the web, use the same daemon from both clients.
 
@@ -62,6 +62,20 @@ codex --remote "unix://${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server
 ```
 
 Codex 0.175.0 also accepts `unix://` for its default control socket. Use the configured absolute path if you set `socketPath`. EverySession follows an active daemon thread when you open it. For approval or input requests the server does not deliver to the web connection, the page directs you to the originating client. A regular terminal `codex` uses a different process. EverySession can read its saved history and infer activity from rollout files. Control those active turns in their terminal.
+
+#### Windows shared daemon
+
+Use the native Windows Codex CLI (tested with 0.175.0). Start it from your signed-in desktop session, then use the same daemon from the terminal and EverySession.
+
+```powershell
+codex app-server daemon start
+codex app-server daemon version
+codex --remote unix://
+```
+
+The Windows connector uses Codex's own `app-server proxy` to reach the AF_UNIX control socket. Set `command` to an absolute `codex.exe` path or set `EVERYSESSION_CODEX_EXECUTABLE` if an older launcher appears first on PATH. Start custom socket endpoints separately.
+
+The connector detects desktop IPC as an optional capability and displays its availability in Devices. Sessions created in the desktop app are read-only when it provides no compatible IPC. When the pipe is available, the connector can follow the desktop owner for live state, input, stopping, settings, and native questions.
 
 ## Security and permissions
 

@@ -32,6 +32,7 @@ export async function startConnector(
   const proxy = makeProxy({ hubUrl: config.url, backends });
   for (const entry of config.backends)
     backends.set(entry.id, await backendLoader(proxy.backend(entry), config.dataDir));
+  await Promise.all([...backends.values()].map((backend) => backend.initialize?.()));
   const monitor = new IndexMonitor(backends, transmit, change);
   const bridge = createBridge({
     device: config.id,

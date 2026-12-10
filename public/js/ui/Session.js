@@ -162,7 +162,8 @@ export function Session() {
       <${TaskList} target=${target} />
       ${view.live?.permissionNotice &&
       html`<p class="pending-card" role="status">${errorText(view.live.permissionNotice)}</p>`}
-      ${(view.live?.pendingAction || needsYou(state)) &&
+      ${!thread?.readOnly &&
+      (view.live?.pendingAction || needsYou(state)) &&
       html`<${Pending}
         key=${view.live?.pendingAction?.id || 'pending'}
         target=${target}
@@ -170,16 +171,20 @@ export function Session() {
         kind=${state === 'input' ? 'input' : 'approval'}
         capability=${capability}
       />`}
-      <${Composer}
-        key=${targetKey(target)}
-        target=${target}
-        thread=${thread}
-        online=${device?.online}
-        running=${isActive(state)}
-        nativeInput=${thread?.canSteer ?? capability?.nativeInput}
-        pending=${view.live?.pendingAction}
-        capability=${capability}
-      />
+      ${thread?.readOnly
+        ? html`<p class="pending-card" role="status">
+            ${errorText({ code: 'codexDesktopReadOnly' })}
+          </p>`
+        : html`<${Composer}
+            key=${targetKey(target)}
+            target=${target}
+            thread=${thread}
+            online=${device?.online}
+            running=${isActive(state)}
+            nativeInput=${thread?.canSteer ?? capability?.nativeInput}
+            pending=${view.live?.pendingAction}
+            capability=${capability}
+          />`}
     </div>
   </main>`;
 }

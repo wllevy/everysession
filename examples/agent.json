@@ -8,8 +8,7 @@
       "name": "Codex",
       "endpoint": "codex",
       "transport": "daemon",
-      "execution": "default",
-      "command": ["codex"]
+      "execution": "default"
     },
     {
       "id": "claude",

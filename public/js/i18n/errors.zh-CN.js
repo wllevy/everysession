@@ -159,5 +159,6 @@ export default {
   codexDesktopTurnUnknown: 'Codex 桌面端未返回已提交轮次。请核对结果后再重试。',
   codexDesktopSettingsNotApplied: 'Codex 桌面端未应用会话设置。',
   codexDesktopCompactUnsupported: '请在 Codex 桌面应用中压缩此会话。',
+  codexDesktopReadOnly: '桌面 IPC 不可用。请在 Codex 桌面应用中控制这个会话。',
   codexActiveTurnUnknown: '无法确认正在运行的轮次。请在发起它的客户端中停止。',
 };

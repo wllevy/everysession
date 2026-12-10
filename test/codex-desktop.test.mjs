@@ -249,3 +249,24 @@ test('desktop writes are never replayed after disconnect or timeout; only yolo i
     await f.close();
   }
 });
+test('a Desktop origin stays read-only when the Windows shared daemon cannot discover its owner', async () => {
+  const client = new CodexDesktopClient({ transport: 'daemon' });
+  const thread = { id: 'desktop', originator: 'Codex Desktop', status: { type: 'notLoaded' } };
+  client.desktop.owner = async () => undefined;
+  client.request = async (method) => {
+    assert.equal(method, 'thread/read');
+    return { thread };
+  };
+  try {
+    assert.equal((await client.desktopThread(thread)).readOnly, true);
+    await assert.rejects(client.prepare(thread.id), { code: 'codexDesktopReadOnly' });
+    await assert.rejects(client.send(thread.id, 'test', 'input'), {
+      code: 'codexDesktopReadOnly',
+      outcome: 'rejected',
+    });
+    await assert.rejects(client.updateSettings(thread.id, {}), { code: 'codexDesktopReadOnly' });
+    await assert.rejects(client.interrupt(thread.id, 'turn'), { code: 'codexDesktopReadOnly' });
+  } finally {
+    await client.close();
+  }
+});

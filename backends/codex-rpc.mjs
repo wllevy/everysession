@@ -5,6 +5,7 @@ import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import { appError } from '../shared/errors.mjs';
@@ -65,8 +66,9 @@ const defaultSocket = (env) =>
     'app-server-control.sock',
   );
 
-async function daemon(entry, command, env, timeout, open) {
+async function daemon(entry, command, env, platform, timeout, open) {
   const path = entry.socketPath || defaultSocket(env);
+  const [program, ...args] = command;
   const exists = async () =>
     lstat(path).then(
       () => true,
@@ -75,19 +77,48 @@ async function daemon(entry, command, env, timeout, open) {
         throw error;
       },
     );
-  if (!(await exists())) {
-    if (entry.daemonAutoStart === false) throw appError('codexDaemonSocketMissing', { path });
-    const [program, ...args] = command;
+  const start = async () => {
     try {
       await exec(program, [...args, 'app-server', 'daemon', 'start'], { env, timeout: 20000 });
     } catch (error) {
       // The failure output can include private startup details.
       throw appError('codexDaemonStartFailed', { status: error.code || 'unknown' });
     }
+  };
+  if (platform === 'win32') {
+    // AF_UNIX control endpoints cannot be stat'ed by Node on Windows.
+    if (entry.daemonAutoStart !== false && path === defaultSocket(env)) {
+      const running = await exec(program, [...args, 'app-server', 'daemon', 'version'], {
+        env,
+        timeout: 6000,
+      })
+        .then(({ stdout }) => JSON.parse(stdout.trim()).status === 'running')
+        .catch(() => false);
+      if (!running) await start();
+    }
+  } else if (!(await exists())) {
+    if (entry.daemonAutoStart === false) throw appError('codexDaemonSocketMissing', { path });
+    await start();
     if (!(await exists())) throw appError('codexDaemonSocketMissing', { path });
   }
+  // Node's Windows socket-path transport opens named pipes. The native Codex
+  // proxy carries raw WebSocket bytes over the AF_UNIX socket instead.
+  let proxy;
+  let createSocket = () => createConnection(path);
+  if (platform === 'win32') {
+    proxy = spawn(program, [...args, 'app-server', 'proxy', '--sock', path], {
+      env,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    const stream = Duplex.from({ readable: proxy.stdout, writable: proxy.stdin });
+    stream.setTimeout = stream.setNoDelay = () => stream;
+    stream.on('error', () => {});
+    proxy.on('error', (error) => stream.destroy(error));
+    createSocket = () => stream;
+  }
   const ws = new WebSocket('ws://localhost/', {
-    createConnection: () => createConnection(path),
+    createConnection: createSocket,
     handshakeTimeout: Math.min(timeout, 10000),
     maxPayload: 64 * 1024 * 1024,
   });
@@ -101,7 +132,10 @@ async function daemon(entry, command, env, timeout, open) {
     });
   };
   ws.on('error', () => {});
-  ws.on('close', () => channel.emit('end', appError('codexDisconnected')));
+  ws.on('close', () => {
+    proxy?.kill();
+    channel.emit('end', appError('codexDisconnected'));
+  });
   ws.on('message', (raw) => channel.emit('message', raw.toString()));
   open(channel);
   try {
@@ -113,13 +147,19 @@ async function daemon(entry, command, env, timeout, open) {
 }
 
 export class CodexRpc extends EventEmitter {
-  constructor(entry, command, env, { timeout = 15000, reconnectDelay = 1500 } = {}) {
+  constructor(
+    entry,
+    command,
+    env,
+    { timeout = 15000, reconnectDelay = 1500, platform = process.platform } = {},
+  ) {
     super();
     this.entry = entry;
     this.command = command;
     this.env = env;
     this.timeout = timeout;
     this.reconnectDelay = reconnectDelay;
+    this.platform = platform;
     this.pending = new Map();
     this.sequence = 0;
   }
@@ -175,10 +215,17 @@ export class CodexRpc extends EventEmitter {
     let channel;
     try {
       if (this.entry.transport === 'daemon') {
-        channel = await daemon(this.entry, this.command, this.env, this.timeout, (connection) => {
-          channel = connection;
-          this.bind(connection);
-        });
+        channel = await daemon(
+          this.entry,
+          this.command,
+          this.env,
+          this.platform,
+          this.timeout,
+          (connection) => {
+            channel = connection;
+            this.bind(connection);
+          },
+        );
       } else {
         channel = stdio(this.command, this.env);
         this.bind(channel);

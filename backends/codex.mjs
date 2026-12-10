@@ -76,6 +76,16 @@ export class CodexBackend extends Backend {
   get canRespond() {
     return this.nativeInput || !!this.client.respond;
   }
+  get capability() {
+    return {
+      ...super.capability,
+      transport: this.client.rpc?.entry.transport,
+      ...(this.client.desktop && { desktopIpc: !!this.client.desktop.clientId }),
+    };
+  }
+  initialize() {
+    return this.client.detectDesktopIpc?.();
+  }
   get canCompact() {
     return this.nativeInput;
   }
@@ -165,6 +175,7 @@ export class CodexBackend extends Backend {
   async interruptRunning(session) {
     if (this.client.desktop) {
       const snap = await this.snapshot(session);
+      if (snap.thread.readOnly) throw rejected(appError('codexDesktopReadOnly'));
       if (snap.thread.desktopOwned) {
         const turn = snap.turns.find((turn) => turn.status === 'inProgress');
         if (!turn && snap.thread.status.type === 'active') throw appError('codexActiveTurnUnknown');

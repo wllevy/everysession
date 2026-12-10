@@ -188,7 +188,18 @@ export function DeviceList({ onPick }) {
             <span class="device-row-main">
               <strong>${d.name}</strong>
               <small
-                >${d.backends.map((b) => b.name).join(' / ') || t('waitingForConnector')}</small
+                >${d.backends
+                  .map((backend) =>
+                    [
+                      backend.name || backend.id,
+                      backend.transport === 'daemon' && t('codexSharedDaemon'),
+                      backend.desktopIpc === true && t('codexDesktopIpcAvailable'),
+                      backend.desktopIpc === false && t('codexDesktopIpcUnavailable'),
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  )
+                  .join(' / ') || t('waitingForConnector')}</small
               >
             </span>
             <small class="device-row-seen"

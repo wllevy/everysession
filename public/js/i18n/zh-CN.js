@@ -328,4 +328,7 @@ export default {
   workingDirectory: '工作目录',
   youAdded: '你补充',
   codexOriginClient: '请在发起这一轮的客户端里处理。',
+  codexSharedDaemon: '共享守护进程',
+  codexDesktopIpcAvailable: '桌面 IPC 可用',
+  codexDesktopIpcUnavailable: '桌面 IPC 不可用',
 };

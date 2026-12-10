@@ -166,6 +166,8 @@ export default {
     'Codex Desktop did not return the submitted turn. Verify the outcome before retrying.',
   codexDesktopSettingsNotApplied: 'Codex Desktop did not apply the settings.',
   codexDesktopCompactUnsupported: 'Compact this session from the Codex Desktop application.',
+  codexDesktopReadOnly:
+    'Desktop IPC is unavailable. Use the Codex desktop app to control this session.',
   codexActiveTurnUnknown:
     'The active turn could not be identified. Stop it in the originating client.',
 };

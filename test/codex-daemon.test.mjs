@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import { CodexClient } from '../backends/codex-client.mjs';
 import { CodexBackend } from '../backends/codex.mjs';
+import { loadBackend } from '../backends/load.mjs';
 
 const turn = { id: 'active-turn', status: 'inProgress', items: [] };
 const thread = (id, activeFlags = ['waitingOnUserInput']) => ({
@@ -199,8 +200,8 @@ test('daemon startup uses the configured backends environment and reports failur
       command: [process.execPath, launch],
       env: { LOG: log, HTTPS_PROXY: 'http://127.0.0.1:28990' },
     };
-    const client = new CodexClient(entry);
-    const readonly = new CodexClient({ ...entry, daemonAutoStart: false });
+    const client = new CodexClient(entry, { platform: 'linux' });
+    const readonly = new CodexClient({ ...entry, daemonAutoStart: false }, { platform: 'linux' });
     try {
       await assert.rejects(readonly.request('thread/list'), { code: 'codexDaemonSocketMissing' });
       await assert.rejects(client.request('thread/list'), {
@@ -219,3 +220,62 @@ test('daemon startup uses the configured backends environment and reports failur
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test(
+  'Windows daemon transport relays the WebSocket over the CLI pipe without stat or write replay',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'everysession-daemon-relay-'));
+    const socketPath = join(dir, 'daemon.sock');
+    const relay = join(dir, 'relay.mjs');
+    const server = createServer();
+    const ws = new WebSocketServer({ server });
+    const calls = [];
+    ws.on('connection', (connection) => {
+      connection.on('message', (raw) => {
+        const { id, method } = JSON.parse(raw);
+        calls.push(method);
+        if (method === 'drop/write') connection.terminate();
+        else if (id !== undefined) connection.send(JSON.stringify({ id, result: { method } }));
+      });
+    });
+    server.listen(socketPath);
+    await once(server, 'listening');
+    await writeFile(
+      relay,
+      `import { createConnection } from 'node:net';
+       import assert from 'node:assert/strict';
+       assert.deepEqual(process.argv.slice(2), ['app-server', 'proxy', '--sock', 'native-only']);
+       const socket = createConnection(${JSON.stringify(socketPath)});
+       process.stdin.pipe(socket).pipe(process.stdout);
+       socket.on('close', () => process.exit());`,
+    );
+    const backend = loadBackend(
+      {
+        id: 'codex',
+        daemonAutoStart: false,
+        socketPath: 'native-only',
+        command: [process.execPath, relay],
+      },
+      dir,
+      'win32',
+    );
+    const client = backend.client;
+    try {
+      assert.equal(backend.capability.transport, 'daemon');
+      assert.equal(backend.capability.desktopIpc, false);
+      assert.deepEqual(await client.request('thread/list'), { method: 'thread/list' });
+      await assert.rejects(client.request('drop/write'), {
+        code: 'codexDisconnected',
+        outcome: 'uncertain',
+      });
+      assert.deepEqual(await client.request('thread/list'), { method: 'thread/list' });
+      assert.equal(calls.filter((method) => method === 'drop/write').length, 1);
+    } finally {
+      await backend.close();
+      await new Promise((resolve) => ws.close(resolve));
+      await new Promise((resolve) => server.close(resolve));
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
