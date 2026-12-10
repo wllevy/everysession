@@ -8,9 +8,32 @@ const labels = {
   yolo: ['permissionFull', 'permissionFullDetail'],
 };
 
-export function Permission({ capability, value, activeValue, onChange, running, disabled }) {
+export function permissionDisplay(backend, selected, inheritedMode) {
+  if (Object.hasOwn(labels, selected)) return { mode: selected, text: t(labels[selected][0]) };
+  const mode = Object.hasOwn(labels, inheritedMode) ? inheritedMode : null;
+  return {
+    mode,
+    text: t('permissionInherited', {
+      mode: t(
+        labels[mode]?.[0] ||
+          (backend === 'codex' ? 'permissionCodexPolicy' : 'permissionAgentPolicy'),
+      ),
+    }),
+  };
+}
+
+export function Permission({
+  capability,
+  value,
+  activeValue,
+  inheritedMode,
+  isNewSession,
+  onChange,
+  running,
+  disabled,
+}) {
   if (!capability?.executionOptions?.length) return null;
-  const shown = running ? activeValue : value;
+  const shown = permissionDisplay(capability.backend, running ? activeValue : value, inheritedMode);
   return html`<details
     class="permission-choice"
     onToggle=${({ currentTarget }) => {
@@ -27,18 +50,25 @@ export function Permission({ capability, value, activeValue, onChange, running, 
       options.showPopover();
     }}
     onKeyDown=${(event) => {
-      if (event.key === 'Escape') event.currentTarget.open = false;
+      if (event.key !== 'Escape' || !event.currentTarget.open) return;
+      event.stopPropagation();
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector('summary').focus();
     }}
   >
     <summary
-      class=${'model-chip permission-chip' + (shown === 'yolo' ? ' danger' : '')}
-      aria-label=${t('permission')}
-      title=${t(running ? 'permissionNextTurn' : 'permission')}
+      class=${'model-chip permission-chip' + (shown.mode === 'yolo' ? ' danger' : '')}
+      aria-label=${t('permissionChipLabel', { mode: shown.text })}
+      title=${running ? t('permissionNextTurn') : shown.text}
     >
-      <span>${t(labels[shown]?.[0] || 'permissionInherited')}</span>
+      <span>${shown.text}</span>
       <${Icon} name="down" size=${14} />
     </summary>
     <div class="permission-options" popover="manual">
+      ${!value &&
+      html`<small
+        >${t(isNewSession ? 'permissionNewInheritedHint' : 'permissionInheritedHint')}</small
+      >`}
       ${running && html`<small>${t('permissionNextTurn')}</small>`}
       ${capability.executionOptions.map(
         (mode) =>

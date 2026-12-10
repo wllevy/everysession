@@ -187,6 +187,11 @@ export function Composer({ target, thread, online, running, nativeInput, pending
             capability=${capability}
             value=${thread?.execution}
             activeValue=${thread?.runningExecution}
+            inheritedMode=${capability?.backend !== 'codex' &&
+            thread?.managed &&
+            !thread.openInTerminal
+              ? capability?.executionMode
+              : null}
             running=${running}
             disabled=${!online || !thread}
             onChange=${guard(async (execution) => {

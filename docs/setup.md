@@ -68,6 +68,13 @@ schtasks /run /tn "EverySession Connector"
 
 The task runs at logon using **InteractiveToken** (only while this user is logged on), so the connector can access the user's desktop session. It runs `agent-supervisor.mjs`, which restarts an exited connector after a fixed five-second delay. The supervisor writes `connector.log` in the connector data directory and rotates it once at 1 MB. It also writes `supervisor.pid` while running. Task Scheduler retries the supervisor itself if it fails. [Windows ScheduledTasks reference](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
 
+Both EverySession tasks run in the background without a console window. The installers use `conhost --headless` on Windows 10 version 1809 and later and a hidden PowerShell launcher on older versions. Running either installer again updates the named task in place. To find the tasks in Task Scheduler, enable **View → Show Hidden Tasks**. You can also inspect or stop them from PowerShell.
+
+```powershell
+Get-ScheduledTask -TaskName 'EverySession Connector', 'EverySession Proxy'
+Stop-ScheduledTask -TaskName 'EverySession Connector'
+```
+
 Use `-ProjectDirectory`, `-ConfigPath`, `-NodePath`, and `-TaskName` to override the checkout, configuration, absolute path to `node.exe`, and task name. By default the installer finds the checkout relative to the script and resolves `node.exe` from PATH. If you set `EVERYSESSION_AGENT_CONFIG`, keep it consistent with `-ConfigPath`. Use `-Uninstall` with the same task name to stop and remove the task. The task leaves connector data on disk.
 
 ### Start the device proxy at logon (optional)
@@ -81,9 +88,9 @@ schtasks /run /tn "EverySession Proxy"
 schtasks /run /tn "EverySession Connector"
 ```
 
-Start the proxy task first when starting both manually or restart an already running connector after setup. The proxy task runs `controller.mjs serve`. Use `-NodePath`, `-ProjectDirectory`, `-TaskName`, or `-Uninstall` as with the connector. For a custom environment, both installers accept `-EnvironmentFile` pointing to a Node env file. For example, put `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe` in the proxy task's file if sing-box is outside PATH. Use the same `EVERYSESSION_PROXY_DIR` for setup and both tasks if you override it. See [Device proxy](proxy.md) for backend bindings.
+Start the proxy task first when starting both manually or restart an already running connector after setup. The proxy task supervises `controller.mjs serve` and relaunches it after five seconds if it exits. Use `-NodePath`, `-ProjectDirectory`, `-TaskName`, or `-Uninstall` as with the connector. For a custom environment, both installers accept `-EnvironmentFile` pointing to a Node env file. For example, put `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe` in the proxy task's file if sing-box is outside PATH. Use the same `EVERYSESSION_PROXY_DIR` for setup and both tasks if you override it. See [Device proxy](proxy.md) for backend bindings.
 
-The connector supervisor restarts the connector. Task Scheduler separately restarts a crashed proxy controller, up to three times at one-minute intervals. On startup the controller automatically recovers a lock left by an exited process and logs the recovery.
+Task Scheduler retries task failures at one-minute intervals, up to 999 times. The supervisors recover their child processes directly, including when headless `conhost` would report a child's failure as a successful exit. On startup the proxy controller automatically recovers a lock left by an exited process and logs the recovery.
 
 With the shared Codex transport, leave `daemonAutoStart` enabled if you want the connector to run `codex app-server daemon start` when the daemon is missing. It passes the Codex backend's proxy environment at launch. An existing daemon keeps the environment of the process that started it. See [Proxy environment for the Codex daemon](proxy.md#proxy-environment-for-the-codex-daemon).
 

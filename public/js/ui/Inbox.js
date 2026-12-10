@@ -77,7 +77,7 @@ export function Inbox() {
             role="listitem"
             class="device-pill"
             title=${d.online ? t('online') : t('lastConnected') + date(d.lastSeen)}
-            onClick=${() => setFilter({ device: d.id, backend: '', query: '' })}
+            onClick=${() => setFilter({ device: d.id, backends: [], query: '' })}
           >
             <span class=${'status-dot ' + (d.online ? 'online' : '')}></span>
             <strong>${d.name}</strong>

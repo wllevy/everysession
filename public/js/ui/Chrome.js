@@ -180,7 +180,7 @@ export function DeviceList({ onPick }) {
             type="button"
             class=${'device-row' + (s.filter.device === d.id ? ' selected' : '')}
             onClick=${() => {
-              setFilter({ device: s.filter.device === d.id ? '' : d.id, backend: '', query: '' });
+              setFilter({ device: s.filter.device === d.id ? '' : d.id, backends: [], query: '' });
               onPick?.();
             }}
           >

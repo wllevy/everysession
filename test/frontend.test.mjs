@@ -17,7 +17,14 @@ import {
 } from '../public/js/format.js';
 import { UI_RELEASE } from '../public/js/release.js';
 import { sessionState, stateOf, answerableQuestion } from '../public/js/session-state.js';
-import { navigationOrder } from '../public/js/selectors.js';
+import {
+  clearSessionFilters,
+  filterRows,
+  navigationOrder,
+  sessionFilter,
+  sessionFilterTags,
+} from '../public/js/selectors.js';
+import { permissionDisplay } from '../public/js/ui/Permission.js';
 import { taskState } from '../public/js/task-state.js';
 import {
   settingsSelection,
@@ -32,6 +39,72 @@ vm.runInNewContext(
   sandbox,
 );
 setLocale('zh-CN');
+
+test('sidebar filters migrate a saved single Agent and combine several Agents with device, archive, and search', () => {
+  const legacy = sessionFilter({ backend: 'claude', device: 'studio', query: 'import' });
+  assert.deepEqual(legacy, {
+    device: 'studio',
+    backends: ['claude'],
+    archived: false,
+    query: 'import',
+  });
+  const filter = { ...legacy, backends: ['claude', 'codex'] };
+  const rows = [
+    { id: 'c', device: 'studio', backend: 'claude', title: 'Import preview' },
+    { id: 'd', device: 'studio', backend: 'codex', cwd: '/work/import' },
+    { id: 'a', device: 'studio', backend: 'agy', title: 'Import preview' },
+    { id: 'm', device: 'laptop', backend: 'codex', title: 'Import preview' },
+    { id: 'h', device: 'studio', backend: 'claude', title: 'Import preview', archived: true },
+  ];
+  assert.deepEqual(
+    filterRows(rows, filter).map((row) => row.id),
+    ['c', 'd'],
+  );
+  const archived = { ...filter, archived: true };
+  assert.deepEqual(
+    filterRows(rows, archived).map((row) => row.id),
+    ['h'],
+  );
+  const tags = sessionFilterTags(
+    archived,
+    [{ id: 'studio', name: 'Studio' }],
+    [{ id: 'claude', name: 'Claude Code' }],
+  );
+  assert.deepEqual(
+    tags.map((tag) => tag.label ?? tag.labelKey),
+    ['Studio', 'Claude Code', 'codex', 'archivedSessions'],
+  );
+  assert.deepEqual(tags[1].clear, { backends: ['codex'] });
+  assert.deepEqual(sessionFilter({ ...archived, ...clearSessionFilters }), {
+    device: '',
+    backends: [],
+    archived: false,
+    query: 'import',
+  });
+});
+
+test('the permission chip distinguishes inherited known modes and existing native policies', () => {
+  assert.deepEqual(permissionDisplay('claude', null, 'yolo'), {
+    mode: 'yolo',
+    text: '继承 · 完全访问 / YOLO',
+  });
+  assert.deepEqual(permissionDisplay('agy', null, 'default'), {
+    mode: 'default',
+    text: '继承 · 询问',
+  });
+  assert.deepEqual(permissionDisplay('codex', null, null), {
+    mode: null,
+    text: '继承 · Codex 原有策略',
+  });
+  assert.deepEqual(permissionDisplay('claude', null, null), {
+    mode: null,
+    text: '继承 · Agent 原有策略',
+  });
+  assert.deepEqual(permissionDisplay('codex', 'auto-edit', 'yolo'), {
+    mode: 'auto-edit',
+    text: '自动编辑',
+  });
+});
 
 test('Markdown escapes executable input and exposes local files with citations', () => {
   const md = createMarkdown(sandbox.markdownit);

@@ -57,6 +57,7 @@ window.addEventListener('keydown', (e) => {
     setTimeout(() => document.getElementById('session-search')?.focus(), 0);
   }
   if (e.key === 'Escape') {
+    if (document.getElementById('sidebar-filters')?.matches(':popover-open')) return;
     if (s.menu) setState({ menu: null });
     else if (s.newSession) setState({ newSession: false });
     else if (s.devicePopup) setState({ devicePopup: false });

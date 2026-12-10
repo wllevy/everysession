@@ -1,11 +1,10 @@
 import { manageSessions } from '../session-actions.js';
 import { t } from '../i18n/index.js';
-import { html, useState } from '../../vendor/preact-htm.mjs';
+import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.mjs';
 import {
   useStore,
   getState,
   setState,
-  setFilter,
   toggleGroup,
   openNewSession,
   setListBy,
@@ -13,10 +12,11 @@ import {
 } from '../store.js';
 import { routeTo, targetKey } from '../router.js';
 import { listDate, projectOf } from '../format.js';
-import { sessionGroups, isCollapsed, backendOptions, shownRows, PAGE } from '../selectors.js';
+import { sessionGroups, isCollapsed, shownRows, PAGE } from '../selectors.js';
 import { stateOf, needsYou, stateLabel } from '../session-state.js';
 import { Icon, IconButton } from '../icons.js';
 import { AppMenu } from './Chrome.js';
+import { SidebarFilters } from './SidebarFilters.js';
 // Inside a project group the project is the heading, so rows leave it out.
 export function SessionRow({ row, selected, device, showDevice, showProject = true }) {
   const state = stateOf(row),
@@ -98,39 +98,6 @@ function Group({ group, collapsed, limit, route, devices, showDevice, bulk, chec
     </button>`}
   </section>`;
 }
-function FilterChips({ devices, filter }) {
-  const backends = backendOptions(devices);
-  const chip = (on, label, onClick, dot) =>
-    html`<button
-      type="button"
-      class=${'chip' + (on ? ' on' : '')}
-      aria-pressed=${on}
-      onClick=${onClick}
-    >
-      ${dot}${label}
-    </button>`;
-  return html`<div class="chips" role="toolbar" aria-label=${t('filterSessions')}>
-    <div class="chip-row">
-      ${chip(!filter.device, t('all'), () => setFilter({ device: '' }))}
-      ${devices.map((d) =>
-        chip(
-          filter.device === d.id,
-          d.name,
-          () => setFilter({ device: filter.device === d.id ? '' : d.id }),
-          html`<span class=${'status-dot ' + (d.online ? 'online' : '')}></span>`,
-        ),
-      )}
-    </div>
-    ${backends.length > 1 &&
-    html`<div class="chip-row">
-      ${backends.map((b) =>
-        chip(filter.backend === b.id, b.name, () =>
-          setFilter({ backend: filter.backend === b.id ? '' : b.id }),
-        ),
-      )}
-    </div>`}
-  </div>`;
-}
 // Dragging the list's edge resizes it live and saves the width when released;
 // a double click returns to the default.
 function Resizer({ width }) {
@@ -197,7 +164,17 @@ export function Sidebar() {
   const [bulk, setBulk] = useState(false),
     [checked, setChecked] = useState([]),
     [working, setWorking] = useState(false);
-  const selected = s.rows.filter((r) => checked.includes(targetKey(r)));
+  const selectButton = useRef(null);
+  const groups = sessionGroups(s);
+  const selected = groups.flatMap((group) =>
+    group.rows.filter((row) => checked.includes(targetKey(row))),
+  );
+  useEffect(() => setChecked([]), [s.filter]);
+  const toggleBulk = () => {
+    setBulk(!bulk);
+    setChecked([]);
+    selectButton.current.focus();
+  };
   const supported = (r, method) => {
     const device = s.devices.find((d) => d.id === r.device);
     const backend = device?.backends.find((b) => b.id === r.backend);
@@ -222,8 +199,7 @@ export function Sidebar() {
       setWorking(false);
     }
   };
-  const groups = sessionGroups(s),
-    total = groups.reduce((n, g) => n + g.rows.length, 0),
+  const total = groups.reduce((n, g) => n + g.rows.length, 0),
     online = s.devices.filter((d) => d.online).length;
   return html`<aside
     class="sidebar"
@@ -250,77 +226,43 @@ export function Sidebar() {
             </button>`,
         )}
       </div>
-      <${IconButton} name="plus" label=${t('newSession')} onClick=${() => openNewSession()} />
-    </header>
-    <div class="sidebar-tools">
-      <label class="search-field">
-        <${Icon} name="search" size=${16} />
-        <input
-          id="session-search"
-          type="search"
-          aria-label=${t('searchSessions')}
-          placeholder=${t('searchTitlesAndDirectories')}
-          value=${s.filter.query}
-          onInput=${(e) => setFilter({ query: e.target.value })}
-        />
-        ${s.filter.query
-          ? html`<button
-              type="button"
-              class="clear-search"
-              aria-label=${t('clearSearch')}
-              onClick=${() => setFilter({ query: '' })}
-            >
-              <${Icon} name="close" size=${14} />
-            </button>`
-          : html`<kbd>Ctrl K</kbd>`}
-      </label>
-      <${FilterChips} devices=${s.devices} filter=${s.filter} />
-      <div class="chip-row session-selection">
+      <div class="sidebar-actions">
         <button
+          ref=${selectButton}
           type="button"
-          class="chip"
-          aria-pressed=${!!s.filter.archived}
-          onClick=${() => {
-            setFilter({ archived: !s.filter.archived });
-            setChecked([]);
-          }}
-        >
-          ${t('archivedSessions')}
-        </button>
-        <button
-          type="button"
-          class="chip"
+          class=${'icon-button' + (bulk ? ' selected' : '')}
+          title=${t('selectSessions')}
+          aria-label=${t('selectSessions')}
           aria-pressed=${bulk}
-          onClick=${() => {
-            setBulk(!bulk);
-            setChecked([]);
-          }}
+          onClick=${toggleBulk}
         >
-          ${t('selectSessions')}
+          <${Icon} name="select" size=${16} />
         </button>
+        <${IconButton} name="plus" label=${t('newSession')} onClick=${() => openNewSession()} />
       </div>
-      ${bulk &&
-      selected.length > 0 &&
-      html`<div class="chip-row session-selection">
-        <span>${t('selectedSessions', { count: selected.length })}</span>
-        <button
-          type="button"
-          class="chip"
-          disabled=${working || !selected.every((r) => supported(r, 'archive'))}
-          onClick=${() => run(s.filter.archived ? 'unarchive' : 'archive')}
-        >
-          ${t(s.filter.archived ? 'unarchiveSession' : 'archiveSession')}
-        </button>
-        <button
-          type="button"
-          class="chip danger"
-          disabled=${working || !selected.every((r) => supported(r, 'delete'))}
-          onClick=${() => run('delete')}
-        >
-          ${t('deleteSession')}
-        </button>
-      </div>`}
-    </div>
+    </header>
+    <${SidebarFilters} devices=${s.devices} filter=${s.filter} />
+    ${bulk &&
+    html`<div class="selection-bar" role="group" aria-label=${t('selectSessions')}>
+      <span role="status">${t('selectedSessions', { count: selected.length })}</span>
+      <button
+        type="button"
+        class="text-button"
+        disabled=${working || !selected.length || !selected.every((r) => supported(r, 'archive'))}
+        onClick=${() => run(s.filter.archived ? 'unarchive' : 'archive')}
+      >
+        ${t(s.filter.archived ? 'unarchiveSession' : 'archiveSession')}
+      </button>
+      <button
+        type="button"
+        class="text-button danger"
+        disabled=${working || !selected.length || !selected.every((r) => supported(r, 'delete'))}
+        onClick=${() => run('delete')}
+      >
+        ${t('deleteSession')}
+      </button>
+      <button type="button" class="text-button" onClick=${toggleBulk}>${t('cancel')}</button>
+    </div>`}
     <nav class="session-list" aria-label=${t('sessionList')}>
       ${groups.map(
         (g) =>

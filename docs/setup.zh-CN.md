@@ -64,6 +64,13 @@ schtasks /run /tn "EverySession Connector"
 
 任务使用 **InteractiveToken**，在该用户登录时进入交互会话。任务运行 `agent-supervisor.mjs`，连接器退出后固定等待 5 秒再启动。运行日志写到连接器数据目录的 `connector.log`，超过 1 MB 时轮转一次。supervisor 运行时还会写入 `supervisor.pid`。supervisor 本身失败时由计划任务重试。[Windows 计划任务文档](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
 
+两个任务均在后台运行，无控制台窗口。Windows 10 1809 及以上使用 `conhost --headless`，较早的版本使用隐藏窗口的 PowerShell 启动器。再次运行安装脚本会就地更新同名任务。可在任务计划程序里开启「查看 → 显示隐藏的任务」，也可用 PowerShell 查看或停止任务。
+
+```powershell
+Get-ScheduledTask -TaskName 'EverySession Connector', 'EverySession Proxy'
+Stop-ScheduledTask -TaskName 'EverySession Connector'
+```
+
 用 `-ProjectDirectory`、`-ConfigPath`、`-NodePath`、`-TaskName` 可以指定项目目录、配置路径、`node.exe` 的绝对路径和任务名。默认根据脚本位置找项目，在 PATH 里找 `node.exe`。如果设置了 `EVERYSESSION_AGENT_CONFIG`，请与 `-ConfigPath` 保持一致。卸载时用 `-Uninstall` 并传入原任务名，连接器数据会留在磁盘上。
 
 ### 登录时常驻设备代理（可选）
@@ -77,9 +84,9 @@ schtasks /run /tn "EverySession Proxy"
 schtasks /run /tn "EverySession Connector"
 ```
 
-手动启动时先起代理。setup 后若连接器已在运行，请重启连接器。代理任务运行 `controller.mjs serve`，支持 `-NodePath`、`-ProjectDirectory`、`-TaskName` 和 `-Uninstall`。两个安装脚本也支持用 `-EnvironmentFile` 传入 Node 环境变量文件。例如 sing-box 不在 PATH 时，可在代理任务的文件里填 `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe`。如果指定 `EVERYSESSION_PROXY_DIR`，setup 和两个任务均用同一目录。出口绑定方法见[设备代理](proxy.zh-CN.md)。
+手动启动时先起代理。setup 后若连接器已在运行，请重启连接器。代理任务守护 `controller.mjs serve`，进程退出后等待五秒再启动。它支持 `-NodePath`、`-ProjectDirectory`、`-TaskName` 和 `-Uninstall`。两个安装脚本也支持用 `-EnvironmentFile` 传入 Node 环境变量文件。例如 sing-box 不在 PATH 时，可在代理任务的文件里填 `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe`。如果指定 `EVERYSESSION_PROXY_DIR`，setup 和两个任务均用同一目录。出口绑定方法见[设备代理](proxy.zh-CN.md)。
 
-supervisor 会重启退出的连接器。代理控制器崩溃后，由计划任务每隔一分钟重试，最多三次。控制器启动时会自动接管已退出进程留下的锁，并写一条恢复日志。
+任务计划程序每隔一分钟重试失败的任务，最多 999 次。两项任务各自的 supervisor 会直接恢复子进程，即使无窗口的 `conhost` 会把子进程失败报告为正常退出。代理控制器启动时会自动接管已退出进程留下的锁，并写一条恢复日志。
 
 使用 Codex 共享守护进程时，默认启用的 `daemonAutoStart` 会让连接器在守护进程缺失时运行 `codex app-server daemon start`，并注入 Codex 后端的代理环境。已在运行的守护进程沿用自身的启动环境。见 [Codex 守护进程的代理环境](proxy.zh-CN.md#给-codex-守护进程设置代理)。
 

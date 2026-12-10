@@ -2,6 +2,8 @@ import { html } from '../vendor/preact-htm.mjs';
 // Paths adapted from Lucide (ISC); only the icons this UI uses.
 const paths = {
   search: 'm21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
+  filter: 'M4 5h16v2l-6 6v5l-4 2v-7L4 7Z',
+  select: 'M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M8 12l4 4L22 6',
   plus: 'M12 5v14M5 12h14',
   back: 'm15 18-6-6 6-6',
   close: 'm18 6-12 12M6 6l12 12',

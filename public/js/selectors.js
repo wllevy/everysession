@@ -1,6 +1,39 @@
 import { groupSessions } from './format.js';
 import { taskState, activeTask } from './task-state.js';
 import { targetKey } from './router.js';
+
+export const clearSessionFilters = { device: '', backends: [], archived: false };
+
+export function sessionFilter(saved = {}) {
+  const {
+    device = '',
+    backend,
+    backends = backend ? [backend] : [],
+    archived = false,
+    query = '',
+  } = saved;
+  return { device, backends, archived, query };
+}
+
+export function sessionFilterTags(filter, devices, backends) {
+  const tags = [];
+  if (filter.device)
+    tags.push({
+      key: 'device',
+      label: devices.find((device) => device.id === filter.device)?.name || filter.device,
+      clear: { device: '' },
+    });
+  for (const id of filter.backends)
+    tags.push({
+      key: 'backend-' + id,
+      label: backends.find((backend) => backend.id === id)?.name || id,
+      clear: { backends: filter.backends.filter((backend) => backend !== id) },
+    });
+  if (filter.archived)
+    tags.push({ key: 'archived', labelKey: 'archivedSessions', clear: { archived: false } });
+  return tags;
+}
+
 // Derived views shared by the sidebar, overview and keyboard navigation, so the
 // order a user sees is the order Alt+↑/↓ follows.
 export function filterRows(rows, filter) {
@@ -9,7 +42,7 @@ export function filterRows(rows, filter) {
     (r) =>
       !!r.archived === !!filter.archived &&
       (!filter.device || r.device === filter.device) &&
-      (!filter.backend || r.backend === filter.backend) &&
+      (!filter.backends?.length || filter.backends.includes(r.backend)) &&
       (!query || [r.title, r.preview, r.cwd, r.id].some((v) => v?.toLowerCase().includes(query))),
   );
 }

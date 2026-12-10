@@ -20,29 +20,39 @@ function Set-EverySessionUserTask {
         }
         return
     }
-    if ($task) {
-        throw "Scheduled task '$TaskName' already exists. Choose another name or uninstall it first."
-    }
-
     if (-not $NodePath) {
         $NodePath = (Get-Command node.exe -CommandType Application).Source
     }
     $node = (Resolve-Path -LiteralPath $NodePath).ProviderPath
     $project = (Resolve-Path -LiteralPath $ProjectDirectory).ProviderPath
     $scriptPath = (Resolve-Path -LiteralPath (Join-Path $project $Script)).ProviderPath
-    $arguments = '"' + $scriptPath + '" ' + $ScriptArgument
+    $supervisor = Join-Path $project 'deploy\windows\task-supervisor.mjs'
+    $arguments = '"' + $supervisor + '" "' + $scriptPath + '" ' + $ScriptArgument
     if ($EnvironmentFile) {
         $envPath = (Resolve-Path -LiteralPath $EnvironmentFile).ProviderPath
         $arguments = '--env-file="' + $envPath + '" ' + $arguments
     }
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $action = New-ScheduledTaskAction -Execute $node -Argument $arguments -WorkingDirectory $project
+    $system32 = Join-Path $env:SystemRoot 'System32'
+    $build = [int](Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'CurrentBuildNumber')
+    if ($build -ge 17763) {
+        $launcher = Join-Path $system32 'conhost.exe'
+        $launchArguments = '--headless "' + $node + '" ' + $arguments
+    } else {
+        $launcher = Join-Path $system32 'WindowsPowerShell\v1.0\powershell.exe'
+        $command = '$ErrorActionPreference = "Stop"; $child = Start-Process -FilePath ''' +
+            $node.Replace("'", "''") + ''' -ArgumentList ''' + $arguments.Replace("'", "''") +
+            ''' -WindowStyle Hidden -Wait -PassThru; exit $child.ExitCode'
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $launchArguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + $encoded
+    }
+    $action = New-ScheduledTaskAction -Execute $launcher -Argument $launchArguments -WorkingDirectory $project
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
         -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-        -RestartCount 3 -RestartInterval ([TimeSpan]::FromMinutes(1))
+        -Hidden -RestartCount 999 -RestartInterval ([TimeSpan]::FromMinutes(1))
     Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $action -Trigger $trigger `
-        -Principal $principal -Settings $settings | Out-Null
-    Write-Output "Registered scheduled task '$TaskName' for the current user's interactive logon."
+        -Principal $principal -Settings $settings -Force | Out-Null
+    Write-Output "Configured scheduled task '$TaskName' to run at logon without a window."
 }

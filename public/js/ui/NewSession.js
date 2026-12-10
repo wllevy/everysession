@@ -19,7 +19,9 @@ export function NewSession() {
   const [device, setDevice] = useState(
       current.device || s.filter.device || s.devices.find((d) => d.online)?.id || s.devices[0]?.id,
     ),
-    [backend, setBackend] = useState(current.backend || s.filter.backend || 'codex'),
+    [backend, setBackend] = useState(
+      current.backend || (s.filter.backends.length === 1 && s.filter.backends[0]) || 'codex',
+    ),
     [mode, setMode] = useState(
       current.session && (s.newSession?.mode === 'same' || s.newSession?.restore)
         ? 'same'
@@ -177,7 +179,9 @@ export function NewSession() {
         </p>
         <${Permission}
           capability=${selected}
-          value=${execution}
+          value=${chosen ? execution : null}
+          inheritedMode=${selected?.executionMode}
+          isNewSession=${true}
           onChange=${(mode) => setPermission({ device, id: selected.id, mode })}
         />
         <button

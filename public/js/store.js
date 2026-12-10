@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { parseRoute, routeTo, targetKey } from './router.js';
 import { prependHistory, keepAgedTurns } from './timeline.js';
 import { taskState, activeTask } from './task-state.js';
+import { sessionFilter } from './selectors.js';
 export function saved(key, fallback) {
   try {
     return JSON.parse(localStorage.getItem('everysession.' + key)) ?? fallback;
@@ -39,7 +40,7 @@ let state = {
   menu: null,
   fileMenu: null,
   limits: {},
-  filter: saved('session-filter', { device: '', backend: '', query: '' }),
+  filter: sessionFilter(saved('session-filter', {})),
   collapsed: saved('collapsed-groups', ['older']),
   expanded: saved('expanded-groups', []),
   listBy: saved('list-by', 'time'),
