@@ -46,11 +46,12 @@ Use the native Windows Codex CLI (tested with 0.175.0). Start it from your signe
 ```powershell
 codex app-server daemon start
 codex app-server daemon version
-codex --remote unix://
 ```
 
 > [!NOTE]
-> In testing with Codex 0.175.0 on Windows, the native `codex --remote unix://` terminal client exited with an error before starting a turn. The web UI and other app-server clients work against the same daemon. Use a terminal on Linux or macOS if you need a remote-attached TUI.
+> With Codex 0.175.0 on Windows, the native TUI failed its daemon connection check with `--remote unix://`. The explicit `unix://C:/...` form had the same failure, and `unix:///C:/...` produced a drive-relative path and socket error 10050. A [related Windows AF_UNIX report](https://github.com/openai/codex/issues/22965) documents the same socket error in the Desktop SSH flow.
+>
+> The native TUI opened with `codex --remote ws://127.0.0.1:28888` when a temporary loopback relay forwarded its WebSocket bytes to `codex app-server proxy --sock <daemon-socket>`. This keeps the existing daemon running. A loopback relay gives local clients access to the daemon. Restrict access to the intended user and stop the relay after use. In an SSH TTY with `TERM=dumb`, set `$env:TERM = "xterm-256color"` before opening the TUI.
 
 The Windows connector uses Codex's own `app-server proxy` to reach the AF_UNIX control socket. Set `command` to an absolute `codex.exe` path or set `EVERYSESSION_CODEX_EXECUTABLE` if an older launcher appears first on PATH. Start custom socket endpoints separately.
 

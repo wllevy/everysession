@@ -42,11 +42,12 @@ Codex 0.175.0 也接受 `unix://` 作为默认套接字地址。自定义 `socke
 ```powershell
 codex app-server daemon start
 codex app-server daemon version
-codex --remote unix://
 ```
 
 > [!NOTE]
-> 在 Windows 上实测 Codex 0.175.0 时，原生终端 `codex --remote unix://` 在发起轮次前就报错退出。网页和其他 app-server 客户端可以正常连接同一个守护进程。需要终端远程接入时，请在 Linux 或 macOS 上使用。
+> Windows Codex 0.175.0 原生终端使用 `--remote unix://` 时，在检查守护进程连接的阶段失败。`unix://C:/...` 也失败，`unix:///C:/...` 被解析为盘符相对路径并返回套接字错误 10050。[相关上游报告](https://github.com/openai/codex/issues/22965)记录了 Windows 桌面 SSH 流程中的相同错误码。
+>
+> 实测用临时回环中继把 WebSocket 字节转发给 `codex app-server proxy --sock <守护进程套接字>` 后，`codex --remote ws://127.0.0.1:28888` 能打开原生终端，已有守护进程继续运行。回环中继会授予本机客户端访问守护进程的权限，请限制到所需用户并在用完后关闭。SSH 终端若显示 `TERM=dumb`，先设置 `$env:TERM = "xterm-256color"`。
 
 Windows 连接器通过 Codex 自带的 `app-server proxy` 访问 AF_UNIX 控制套接字。如果 PATH 里有旧启动器，用 `command` 指定 `codex.exe` 的绝对路径，也可以设置 `EVERYSESSION_CODEX_EXECUTABLE`。自定义套接字由设备侧单独启动。
 
