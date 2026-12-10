@@ -59,6 +59,8 @@ npm run dev
 
 ## 公开访问之前
 
+推荐只在[自己的私有网络](docs/setup.zh-CN.md#访问内网里的-hub)里访问 Hub。
+
 拿到 Hub 口令的人，就能以连接器用户的身份在所有已连接设备上执行代码。只通过 HTTPS 提供服务，使用足够长的随机口令，每台设备单独一个令牌，并先读一遍 [SECURITY.md](SECURITY.md)。默认的 `execution: "default"` 下，Agent 执行命令或改文件前仍会先征求同意，你在浏览器里回复即可。
 
 ## 为什么做这个

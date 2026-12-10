@@ -62,6 +62,8 @@ Windows works for the connector. Codex there uses the same shared daemon. Sessio
 
 ## Before you expose it
 
+We recommend accessing the Hub only from [your private network](docs/setup.md#reach-a-hub-on-a-private-network).
+
 One Hub password lets its holder run code on every connected device as the connector's user. Serve it over HTTPS only, use a long random password and a separate token per device, and read [SECURITY.md](SECURITY.md). With the default `execution: "default"`, agents still ask before running commands or editing files, and you answer from the browser.
 
 ## "Why does this exist?"

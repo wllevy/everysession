@@ -8,18 +8,7 @@ On the Hub and each device, install Node.js 24 or later, get a copy of the proje
 
 On the Hub, create `~/.config/everysession` and copy `examples/hub.json` to `~/.config/everysession/hub.json`. Set the HTTPS origin, a strong unique web password, and a random token for each device. Protect the file with `chmod 600 ~/.config/everysession/hub.json`. From the project directory, start the Hub with `npm start`. Set `EVERYSESSION_HUB_CONFIG` to use a different configuration path.
 
-The Hub listens only on `127.0.0.1`. For remote access configure an HTTPS reverse proxy on the Hub host. This Caddy example forwards both the device WebSocket and browser event stream.
-
-```caddyfile
-sessions.example.com {
-    reverse_proxy 127.0.0.1:18449 {
-        header_up X-Real-IP {remote_host}
-        flush_interval -1
-    }
-}
-```
-
-Use your actual DNS name and certificate. Set `trustProxy` only when the local reverse proxy overwrites `X-Real-IP` with the client's address. Keep `secureCookie: true` (the default) so browsers only send the login cookie over HTTPS. Use `false` for local HTTP development.
+The Hub listens only on `127.0.0.1`. Use an [HTTPS access method](#reach-a-hub-on-a-private-network) to reach it from other devices. Keep `secureCookie: true` (the default) so browsers only send the login cookie over HTTPS. Use `false` for local HTTP development.
 
 On each device, copy `examples/agent.json` to `~/.config/everysession/agent.json`. Set the device ID and token to the corresponding Hub registry entry, and set the URL to `wss://<your-domain>/agent`. Keep only the backend entries you use, give each a stable unique ID, and set any executable paths. Protect the file with `chmod 600 ~/.config/everysession/agent.json` and start the connector with `npm run agent`. Set `EVERYSESSION_AGENT_CONFIG` to use a different configuration file.
 
@@ -66,6 +55,90 @@ codex --remote unix://
 The Windows connector uses Codex's own `app-server proxy` to reach the AF_UNIX control socket. Set `command` to an absolute `codex.exe` path or set `EVERYSESSION_CODEX_EXECUTABLE` if an older launcher appears first on PATH. Start custom socket endpoints separately.
 
 The connector detects desktop IPC as an optional capability and displays its availability in Devices. Sessions created in the desktop app are read-only when it provides no compatible IPC. When the pipe is available, the connector can follow the desktop owner for live state, input, stopping, settings, and native questions.
+
+## Reach a Hub on a private network
+
+Keep the Hub listening on `127.0.0.1:18449`. Choose a single HTTPS hostname. In `hub.json`, set `origin` to the browser URL without a trailing slash, such as `https://sessions.example.com`. In each `agent.json`, set `url` to the same host with the `wss` scheme and the `/agent` path, such as `wss://sessions.example.com/agent`.
+
+### 1. Tailscale or WireGuard (recommended)
+
+Join the Hub host, connector devices and browser devices to the same private network. For Tailscale, enable MagicDNS and HTTPS certificates in the tailnet, then run this on the Hub host. [Tailscale Serve documentation](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:18449
+```
+
+Use the HTTPS hostname printed by Serve as `origin`, for example `https://hub.example.ts.net`, and set `url` to `wss://hub.example.ts.net/agent`. Use Serve to keep access within your tailnet. For WireGuard, bind your HTTPS proxy to the WireGuard interface, use private DNS for `sessions.example.com`, and configure a certificate trusted by browsers and connector devices. Point the proxy upstream to `127.0.0.1:18449` on the Hub host. The Caddy reverse proxy below also works on that host with the WireGuard address bound and the certificate configured.
+
+### 2. Cloudflare Tunnel
+
+Run `cloudflared` on the Hub host. In the Cloudflare dashboard create a tunnel, install its connector, and add a published application route for `sessions.example.com` with service type **HTTP** and origin `127.0.0.1:18449`. Cloudflare terminates public HTTPS and the tunnel uses an outbound connection, so you can run it without a VPS. [Cloudflare Tunnel setup](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/)
+
+Keep WebSockets enabled for `/agent`. Exclude `/api/*` from caching and keep streaming responses unbuffered. The Hub already sends `Content-Type: text/event-stream` on `/api/events` so `cloudflared` streams it. Any proxy you add in between must preserve this header and flush events. If you use Cloudflare Access, ensure its policy permits the connector's WebSocket handshake. [Cloudflare streaming guidance](https://developers.cloudflare.com/tunnel/troubleshooting/)
+
+### 3. Reverse SSH tunnel and a VPS
+
+Point `sessions.example.com` at the VPS. On the Hub host, set up an SSH alias named `vps` with noninteractive authentication and verify its host key. Put this unit in `~/.config/systemd/user/everysession-tunnel.service` on the Hub host. The reverse port stays on the VPS loopback.
+
+```ini
+[Unit]
+Description=EverySession reverse SSH tunnel
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:28449:127.0.0.1:18449 vps
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Run `systemctl --user daemon-reload` and `systemctl --user enable --now everysession-tunnel.service`. The VPS SSH server must allow remote forwarding. Keep `GatewayPorts no` (the OpenSSH default) or use `clientspecified` to honor the loopback bind. The systemd restart and SSH keepalives reconnect the tunnel after a failure.
+
+On the VPS, use this nginx configuration inside the `http` context. Supply a TLS certificate and its key for the hostname. Proxy the entire site so the browser, API, event stream, and connector share the same origin.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name sessions.example.com;
+    ssl_certificate /etc/ssl/sessions.example.com/fullchain.pem;
+    ssl_certificate_key /etc/ssl/sessions.example.com/privkey.pem;
+
+    client_max_body_size 32m;
+
+    location / {
+        proxy_pass http://127.0.0.1:28449;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+```
+
+With Caddy, the site name enables automatic HTTPS. `reverse_proxy` handles the WebSocket upgrade and `flush_interval -1` flushes the event stream. Caddy leaves stream duration unlimited by default. [Caddy reverse proxy reference](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+
+```caddyfile
+sessions.example.com {
+    reverse_proxy 127.0.0.1:28449 {
+        header_up X-Real-IP {http.request.remote.host}
+        flush_interval -1
+    }
+}
+```
+
+### Client IP and login rate limiting
+
+Keep `trustProxy: false` unless a trusted proxy always overwrites `X-Real-IP` with the actual client IP and the Hub port is reachable only by trusted local processes. Through a tunnel the Hub sees a loopback TCP peer, so it cannot tell which local process forwarded the request. With the direct-to-VPS nginx or Caddy example above, set `trustProxy: true` to rate-limit logins per client. With Tailscale Serve or Cloudflare Tunnel, leave it false unless you add a trusted proxy that derives and overwrites this header. When false, requests forwarded from the same peer share a login limit.
 
 ## Security and permissions
 

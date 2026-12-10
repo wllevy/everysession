@@ -6,7 +6,7 @@
 
 Hub 和各设备都需要 Node.js 24 或更新版本。复制项目后运行 `npm ci`，用拥有会话的系统用户运行连接器。
 
-把 [Hub 示例](../examples/hub.json) 复制到 `~/.config/everysession/hub.json`，设置 HTTPS 来源、独立的强口令和各设备的随机令牌，将配置权限设为 `0600`，然后运行 `npm start`。Hub 只监听 `127.0.0.1`。远程访问时请配置 HTTPS 反向代理，并转发设备 WebSocket 和浏览器事件流。[英文版有 Caddy 示例](setup.md#connect-real-devices-on-linux)。默认的 `secureCookie: true` 让浏览器只通过 HTTPS 发送登录 Cookie。仅本机 HTTP 开发时可用 `false`。
+把 [Hub 示例](../examples/hub.json) 复制到 `~/.config/everysession/hub.json`，设置 HTTPS 来源、独立的强口令和各设备的随机令牌，将配置权限设为 `0600`，然后运行 `npm start`。Hub 只监听 `127.0.0.1`。其他设备请通过 [HTTPS 接入](#访问内网里的-hub)。默认的 `secureCookie: true` 让浏览器只通过 HTTPS 发送登录 Cookie。仅本机 HTTP 开发时可用 `false`。
 
 把 [连接器示例](../examples/agent.json) 复制到设备的 `~/.config/everysession/agent.json`。设置与 Hub 对应的设备 ID、令牌和 `wss://<域名>/agent` 地址，只留下要使用的后端，并为每个后端指定稳定 ID。将配置权限设为 `0600`，运行 `npm run agent`。
 
@@ -51,6 +51,90 @@ codex --remote unix://
 Windows 连接器通过 Codex 自带的 `app-server proxy` 访问 AF_UNIX 控制套接字。如果 PATH 里有旧启动器，用 `command` 指定 `codex.exe` 的绝对路径，也可以设置 `EVERYSESSION_CODEX_EXECUTABLE`。自定义套接字由设备侧单独启动。
 
 连接器会自动检测桌面 IPC，并在「设备」里显示它是否可用。如果桌面应用没有提供兼容的 IPC，桌面应用创建的会话仅供阅读。IPC 可用时，网页可查看桌面实时状态、发送输入、修改设置、停止轮次并回答原生提问。
+
+## 访问内网里的 Hub
+
+Hub 保持监听 `127.0.0.1:18449`。选定一个 HTTPS 域名，把浏览器地址填入 `hub.json` 的 `origin`，末尾不加斜杠，例如 `https://sessions.example.com`。每台设备的 `agent.json` 使用同一域名，协议改为 `wss`，路径加上 `/agent`，例如 `wss://sessions.example.com/agent`。
+
+### 1. Tailscale 或 WireGuard（推荐）
+
+Hub、连接器和访问网页的设备加入同一个私有网络。在 Tailscale 后台启用 MagicDNS 和 HTTPS 证书，然后在 Hub 所在机器运行以下命令。[Tailscale Serve 文档](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:18449
+```
+
+把 Serve 显示的 HTTPS 地址填入 `origin`，例如 `https://hub.example.ts.net`，连接器填 `wss://hub.example.ts.net/agent`。Serve 将访问范围限制在 tailnet 内。如果用 WireGuard，让 HTTPS 代理监听 WireGuard 接口，通过私有 DNS 解析 `sessions.example.com`，并配置浏览器和连接器均信任的证书。代理转发到 Hub 本机的 `127.0.0.1:18449`。下方 Caddy 示例也可用于 Hub 本机，需改监听地址和上游端口并配置证书。
+
+### 2. Cloudflare Tunnel
+
+在 Hub 所在机器运行 `cloudflared`。在 Cloudflare 后台创建 Tunnel、安装其连接器，为 `sessions.example.com` 添加公开应用路由，服务类型选 **HTTP**，上游填 `127.0.0.1:18449`。Cloudflare 提供公网 HTTPS，Tunnel 主动向外连接，因此无需 VPS。[Cloudflare Tunnel 文档](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/)
+
+保持 `/agent` 的 WebSocket 可用，把 `/api/*` 排除在缓存外。Hub 已为 `/api/events` 返回 `Content-Type: text/event-stream`，`cloudflared` 会逐条转发。中间还有其他代理时，要保留该响应头并关闭 SSE 缓冲。使用 Cloudflare Access 时，确保连接器能完成 WebSocket 握手。[Cloudflare 流式转发说明](https://developers.cloudflare.com/tunnel/troubleshooting/)
+
+### 3. 反向 SSH 通道加 VPS
+
+把 `sessions.example.com` 指向 VPS。在 Hub 机器配置 SSH 别名 `vps`，确保能非交互式登录并验证主机密钥。把下面的单元保存为 `~/.config/systemd/user/everysession-tunnel.service`。反向转发端口只监听 VPS 的回环地址。
+
+```ini
+[Unit]
+Description=EverySession reverse SSH tunnel
+
+[Service]
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:28449:127.0.0.1:18449 vps
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+运行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now everysession-tunnel.service`。VPS 的 SSH 服务需允许远程转发。`GatewayPorts` 保持 OpenSSH 默认的 `no`，或设为 `clientspecified` 以遵守回环绑定。SSH 保活配合 systemd 自动重连。
+
+在 VPS 上把以下配置放到 nginx 的 `http` 块里，并为示例域名配置证书和私钥。整站转发可以让网页、API、事件流和连接器走同一个域名。
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name sessions.example.com;
+    ssl_certificate /etc/ssl/sessions.example.com/fullchain.pem;
+    ssl_certificate_key /etc/ssl/sessions.example.com/privkey.pem;
+
+    client_max_body_size 32m;
+
+    location / {
+        proxy_pass http://127.0.0.1:28449;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+```
+
+Caddy 可以为域名自动配置 HTTPS，`reverse_proxy` 会处理 WebSocket 升级，`flush_interval -1` 让事件即时发出。Caddy 默认不限制流的持续时间。[Caddy 反向代理文档](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+
+```caddyfile
+sessions.example.com {
+    reverse_proxy 127.0.0.1:28449 {
+        header_up X-Real-IP {http.request.remote.host}
+        flush_interval -1
+    }
+}
+```
+
+### 客户端 IP 和登录限流
+
+默认保留 `trustProxy: false`。只有可信代理会用实际客户端 IP 覆盖每个请求的 `X-Real-IP`，且 Hub 端口只能由可信本机进程访问时，才设为 `true`。通过隧道时 Hub 只看到回环地址，无法辨别是谁转发了请求。客户端直接连到上述 VPS 的 nginx 或 Caddy 时可以打开，按客户端 IP 分别限流。使用 Tailscale Serve 或 Cloudflare Tunnel 时，默认保持关闭。如需打开，先加一层能验证来源并覆盖该头的可信代理。关闭时，同一个 TCP 对端共享登录限额。
 
 ## 权限与安全
 
