@@ -1,10 +1,11 @@
 // A stand-in for `agy acp`: an ACP server over stdio keeping conversations in
 // <dir>/sessions.json and touching <dir>/conversations/<id>.db as agy does.
 //   node dev/fake-agy.mjs <dir> acp [flags]
-// Prompt keywords: 慢 answers after 3 s (and can be cancelled), 失败 fails.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { demoCopy } from './demo-copy.mjs';
+const copy = demoCopy().agy;
 const dir = process.argv[2];
 mkdirSync(join(dir, 'conversations'), { recursive: true });
 const file = join(dir, 'sessions.json');
@@ -66,7 +67,7 @@ async function prompt(id, params) {
     save(id);
     return { stopReason: 'end_turn' };
   }
-  record({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '先看看目录。' } });
+  record({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: copy.thought } });
   const call = 'call_' + randomUUID().slice(0, 8);
   record({
     sessionUpdate: 'tool_call',
@@ -77,17 +78,17 @@ async function prompt(id, params) {
     title: 'ls',
     rawInput: { CommandLine: 'ls' },
   });
-  if (text.includes('慢')) await delay(3000, stop.signal);
+  if (/\bslow(?:ly)?\b|慢/i.test(text)) await delay(3000, stop.signal);
   record({ sessionUpdate: 'tool_call_update', toolCallId: call, status: 'completed' });
   if (stop.signal.aborted) {
     save(id);
     return { stopReason: 'cancelled' };
   }
-  if (text.includes('失败')) {
+  if (/\bfail(?:ure)?\b|失败/i.test(text)) {
     save(id);
     throw Object.assign(Error('Resource exhausted'), { code: -32603 });
   }
-  for (const part of ['AGY ', 'OK：' + text.slice(0, 20)])
+  for (const part of copy.reply)
     record({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });
   update(id, { sessionUpdate: 'usage_update', used: 1000 * s.updates.length, size: 1048576 });
   s.title ??= text.slice(0, 30);

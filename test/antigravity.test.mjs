@@ -11,14 +11,22 @@ const until = async (check, ms = 10000) => {
     if (await check()) return;
   throw Error('condition timeout');
 };
-function workspace() {
+function workspace(language = 'en') {
   const dir = mkdtempSync(join(tmpdir(), 'agy-')),
     agent = join(dir, 'agent'),
     data = join(dir, 'data'),
     cwd = join(dir, 'project');
   for (const d of [agent, data, cwd]) mkdirSync(d, { recursive: true });
   const client = () =>
-    new AgyClient({ id: 'agy', command: [process.execPath, fake, agent], appDataDir: agent }, data);
+    new AgyClient(
+      {
+        id: 'agy',
+        command: [process.execPath, fake, agent],
+        appDataDir: agent,
+        env: { EVERYSESSION_DEMO_LANG: language },
+      },
+      data,
+    );
   return { dir, agent, data, cwd, client };
 }
 const settled = (cli, id) => until(() => cli.finished.get(id));
@@ -69,13 +77,16 @@ test('sessions are created, answered, stopped and keep their request IDs across 
     // A created session is listed before its first prompt, then answers it.
     // Reads while it runs must not replay (and so close) the conversation.
     await cli.prepare(created.id);
-    await cli.send(created.id, '慢慢说 OK', 'turn-1');
+    await cli.send(created.id, 'Check the working tree.', 'turn-1');
     await until(async () => (await cli.snapshot(created.id)).turns[0]?.items.length > 2);
     await settled(cli, 'turn-1');
     let snap = await cli.snapshot(created.id);
     assert.equal(snap.turns[0].id, 'turn-1');
     assert.equal(snap.turns[0].status, 'completed');
-    assert.equal(snap.turns[0].items.at(-1).text, 'AGY OK：慢慢说 OK');
+    assert.equal(
+      snap.turns[0].items.at(-1).text,
+      'I checked the workspace. The working tree is clean.',
+    );
     assert.equal(snap.turns[0].items.at(-1).phase, 'final_answer');
     assert.equal(
       snap.turns[0].items.find((i) => i.type === 'commandExecution').status,
@@ -86,7 +97,7 @@ test('sessions are created, answered, stopped and keep their request IDs across 
     assert.equal(stored[created.id].level, 'low');
     assert.equal(stored[created.id].mode, 'default');
     // Stop a slow prompt.
-    await cli.send(created.id, '慢慢说', 'turn-2');
+    await cli.send(created.id, 'Reply slowly', 'turn-2');
     await until(async () => (await cli.snapshot(created.id)).turns[0].items.length > 2);
     assert.equal((await cli.snapshot(created.id)).thread.status.type, 'active');
     await cli.interrupt(created.id, 'turn-2');
@@ -130,6 +141,21 @@ test('sessions are created, answered, stopped and keep their request IDs across 
     assert.deepEqual([after.model, after.level], ['claude-opus-5-5', 'medium']);
   } finally {
     await cli.close();
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+});
+
+test('the fake ACP server streams a Chinese response when the demo language is Chinese', async () => {
+  const w = workspace('zh-CN');
+  const client = w.client();
+  try {
+    const { id } = await client.create({ cwd: w.cwd }, 'create');
+    await client.send(id, '检查工作区', 'send');
+    await settled(client, 'send');
+    const [turn] = (await client.history(id)).turns;
+    assert.equal(turn.items.at(-1).text, '我检查了工作区。没有未提交的改动。');
+  } finally {
+    await client.close();
     rmSync(w.dir, { recursive: true, force: true });
   }
 });

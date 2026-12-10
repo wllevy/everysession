@@ -5,14 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createHub } from '../hub/app.mjs';
 import { writeTranscript } from './fake-claude.mjs';
+import { demoCopy } from './demo-copy.mjs';
 const repo = (path) => fileURLToPath(new URL('../' + path, import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'everysession-dev-'));
 const port = Number(process.env.EVERYSESSION_DEV_PORT || process.env.DEV_PORT || 18450);
+const copy = demoCopy();
 const devices = Object.fromEntries(
-  ['demo', 'laptop', 'studio'].map((id) => [
-    id,
-    { name: { demo: 'Dev machine', laptop: 'Laptop', studio: 'Studio' }[id], token: 'dev-' + id },
-  ]),
+  ['demo', 'laptop', 'studio'].map((id) => [id, { name: copy.devices[id], token: 'dev-' + id }]),
 );
 const hub = createHub({
   origin: `http://127.0.0.1:${port}`,
@@ -30,10 +29,10 @@ mkdirSync(claudeProject, { recursive: true });
 writeTranscript(claudeConfig, {
   id: '0c1a0de0-0000-4000-8000-000000000001',
   cwd: claudeProject,
-  title: '梳理 Claude 会话管理',
+  title: copy.claude.title,
   turns: Array.from({ length: 14 }, (_, i) => ({
-    prompt: '第 ' + (i + 1) + ' 轮：检查 Claude 会话的任务状态。',
-    answer: '第 ' + (i + 1) + ' 轮的结论：会话可以原地继续，问题会出现在网页上。',
+    prompt: copy.claude.prompts[i % copy.claude.prompts.length],
+    answer: copy.claude.answers[i % copy.claude.answers.length],
     tool: i % 3 ? undefined : 'git status',
   })),
 });
@@ -41,7 +40,7 @@ writeTranscript(claudeConfig, {
   id: '0c1a0de0-0000-4000-8000-000000000002',
   cwd: claudeProject,
   turns: [
-    { prompt: '写一个发布脚本', answer: '已经写好 scripts/build.mjs。', tool: 'node --test' },
+    { prompt: copy.claude.releasePrompt, answer: copy.claude.releaseAnswer, tool: 'node --test' },
   ],
   start: Date.now() - 2 * 86400000,
 });

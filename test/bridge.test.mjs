@@ -89,7 +89,7 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
       '30',
     );
     assert.equal(created.code, 0, created.err);
-    assert.match(created.out, /已完成会话工作台的调整/);
+    assert.match(created.out, /Updated the session workspace/);
     const session = /test\/codex\/(created-\d+)/.exec(created.err)[1];
     const job = hub.store.jobs().find((j) => j.method === 'send' && j.session === session);
     assert.deepEqual(job.args.from, { backend: 'claude', session: 'caller-1', device: 'test' });

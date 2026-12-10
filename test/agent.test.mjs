@@ -226,7 +226,7 @@ test('v2 connector advertises capabilities and merges history pages without tran
     );
     const items = await rpc('items', 'items', { session: 'running', turnId: 'running-turn-0' });
     assert.equal(
-      items.entries.find((e) => e.item.type === 'commandExecution').item.aggregatedOutput.length,
+      items.entries.find((e) => e.item.id === 'command-29').item.aggregatedOutput.length,
       4000,
     );
     assert.deepEqual(events.find((e) => e.type === 'hello').push, ['index']);

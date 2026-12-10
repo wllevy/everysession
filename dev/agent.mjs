@@ -13,7 +13,10 @@ await startConnector(
   async (entry, dataDir) => {
     if (entry.module) {
       const { Codex } = await import(pathToFileURL(entry.module).href);
-      return new CodexBackend(entry, new Codex(entry.endpoint));
+      return new CodexBackend(
+        entry,
+        new Codex(entry.endpoint, { device: config.demoProxy ? config.id : undefined }),
+      );
     }
     if (entry.sdkModule) {
       const deps = await import(pathToFileURL(entry.sdkModule).href);

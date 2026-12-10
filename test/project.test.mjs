@@ -16,7 +16,7 @@ test('live preserves full answers while loading command output only on demand', 
       undefined,
     );
     const detail = projectItem(
-      raw.activity.entries.find((e) => e.item.type === 'commandExecution').item,
+      raw.activity.entries.find((e) => e.item.id === 'command-29').item,
       true,
     );
     assert.equal(detail.aggregatedOutput.length, 4000);
@@ -32,6 +32,26 @@ test('live preserves full answers while loading command output only on demand', 
     assert.equal(summary.content, undefined);
   } finally {
     await c.close();
+  }
+});
+test('demo titles, answers, approvals, and command output follow the selected language', async () => {
+  for (const [language, title, part, toolOutput] of [
+    ['en', 'Fix CSV import progress', 'share one progress counter', 'Late preview updates'],
+    ['zh-CN', '修复 CSV 导入进度', '共用一个进度计数', '预览更新晚到'],
+  ]) {
+    const client = new Codex(undefined, { language });
+    try {
+      const running = await client.snapshot('running');
+      assert.equal(running.thread.name, title);
+      assert.ok(running.turns[0].items[1].text.includes(part));
+      const entry = running.activity.entries.find((e) => e.item.id === 'command-2');
+      assert.ok(entry.item.aggregatedOutput.includes(toolOutput));
+      const { pendingAction } = await client.snapshot('approval');
+      assert.equal(pendingAction.kind, 'approval');
+      assert.equal(/\p{Script=Han}/u.test(pendingAction.title), language === 'zh-CN');
+    } finally {
+      await client.close();
+    }
   }
 });
 test('changes are isolated by session and include the final update', async () => {

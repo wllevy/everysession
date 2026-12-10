@@ -169,7 +169,13 @@ test('a message sent again after a failed send is its own turn', async () => {
 test('runs continue sessions in place, ask questions, stop, fork and respect terminal use', async () => {
   const w = workspace();
   const cli = new ClaudeCli(
-    { id: 'claude', configDir: w.config, idleCloseMs: 50, execution: 'yolo' },
+    {
+      id: 'claude',
+      configDir: w.config,
+      idleCloseMs: 50,
+      execution: 'yolo',
+      env: { EVERYSESSION_DEMO_LANG: 'zh-CN' },
+    },
     w.data,
     fake,
   );
@@ -248,7 +254,13 @@ test('runs continue sessions in place, ask questions, stop, fork and respect ter
 test('the session process outlives its turn while background work runs, and answers each send', async () => {
   const w = workspace();
   const cli = new ClaudeCli(
-    { id: 'claude', configDir: w.config, idleCloseMs: 50, execution: 'yolo' },
+    {
+      id: 'claude',
+      configDir: w.config,
+      idleCloseMs: 50,
+      execution: 'yolo',
+      env: { EVERYSESSION_DEMO_LANG: 'en' },
+    },
     w.data,
     fake,
   );
@@ -256,14 +268,14 @@ test('the session process outlives its turn while background work runs, and answ
     const id = '44444444-4444-4444-8444-444444444444';
     fake.writeTranscript(w.config, { id, cwd: w.cwd, turns: [{ prompt: 'start', answer: 'ok' }] });
     // Background task: the turn ends, the task and its follow-up turn still run.
-    await cli.send(id, '启动后台采集', 'bg-1');
+    await cli.send(id, 'Collect diagnostics in the background', 'bg-1');
     await settled(cli, 'bg-1');
     let snap = await cli.snapshot(id);
     assert.equal(snap.turns[0].status, 'completed');
-    assert.match(snap.turns[0].items.at(-1).text, /后台任务已启动/);
+    assert.match(snap.turns[0].items.at(-1).text, /started collecting build diagnostics/);
     assert.ok(cli.live.has(id), 'process kept for the background task');
     assert.equal(snap.thread.status.type, 'active');
-    assert.deepEqual(snap.thread.backgroundTasks, ['后台采集']);
+    assert.deepEqual(snap.thread.backgroundTasks, ['Collect build diagnostics']);
     // The task finishes, the CLI runs its own turn, then the idle process closes.
     await until(() => !cli.live.has(id));
     // That turn shows on its own, after the send that started the task.
@@ -275,14 +287,14 @@ test('the session process outlives its turn while background work runs, and answ
         ['bg-1', 'completed', undefined],
       ],
     );
-    assert.ok(turns[0].items.some((i) => /后台任务完成/.test(i.text || '')));
+    assert.ok(turns[0].items.some((i) => /background task finished/.test(i.text || '')));
     assert.ok(!turns.some((t) => /task-notification/.test(t.items[0].text)));
     // A stale notification turn before the prompt does not answer the send.
-    await cli.send(id, '旧通知之后的问题', 'stale-1');
+    await cli.send(id, 'Check after the stale notification', 'stale-1');
     await settled(cli, 'stale-1');
     snap = await cli.snapshot(id);
     assert.equal(snap.turns[0].id, 'stale-1');
-    assert.match(snap.turns[0].items.at(-1).text, /已完成：旧通知之后的问题/);
+    assert.match(snap.turns[0].items.at(-1).text, /Done: Check after the stale notification/);
     // A message sent while a turn runs is answered after it, as its own send.
     await cli.send(id, '慢的任务', 'busy-1');
     await new Promise((r) => setTimeout(r, 300));

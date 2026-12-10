@@ -1,10 +1,10 @@
 // A stand-in for @anthropic-ai/claude-agent-sdk used by the dev environment and
 // tests. It writes transcripts in Claude Code's format under the run's
 // CLAUDE_CONFIG_DIR and streams SDK messages, without any model or CLI.
-// Prompts containing "提问" ask a question first; "慢" makes the run slow.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { demoCopy } from './demo-copy.mjs';
 const slug = (cwd) => cwd.replace(/[^A-Za-z0-9]/g, '-');
 export const transcriptPath = (configDir, cwd, id) =>
   join(configDir, 'projects', slug(cwd), id + '.jsonl');
@@ -90,10 +90,8 @@ export function writeTranscript(
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 // Streaming-input session like the CLI's: prompts are read from `prompt` as
 // they arrive and answered in order; each result names the sends it answered.
-// Prompt keywords: 提问 asks a question, 慢 is slow, 后台 starts a background
-// task whose completion makes the session run a turn of its own, 旧通知 runs a
-// stale notification turn before answering.
 export function query({ prompt, options }) {
+  const copy = demoCopy(options.env.EVERYSESSION_DEMO_LANG).claude;
   const out = [];
   let wake,
     closed = false,
@@ -143,22 +141,22 @@ export function query({ prompt, options }) {
   async function turn(user) {
     const text = user.message.content.map((c) => c.text || '').join('');
     state('running');
-    if (text.includes('旧通知')) {
-      systemTurn('旧任务已结束');
+    if (/\bstale notification\b|旧通知/i.test(text)) {
+      systemTurn(copy.oldTask);
       state('running');
     }
     write({ type: 'user', uuid: user.uuid, promptSource: 'sdk', message: user.message });
     const answered = { user_message_uuids: [user.uuid], user_message_uuid: user.uuid };
-    let answer = '已完成：' + text.slice(0, 40);
-    if (text.includes('提问')) {
+    let answer = copy.done(text.slice(0, 40));
+    if (/\b(?:ask me|question)\b|提问/i.test(text)) {
       const result = await options.canUseTool(
         'AskUserQuestion',
         {
           questions: [
             {
-              question: '先处理哪一项？',
-              header: '优先级',
-              options: [{ label: '界面' }, { label: '后端' }],
+              question: copy.question,
+              header: copy.priority,
+              options: copy.options.map((label) => ({ label })),
             },
           ],
         },
@@ -166,8 +164,8 @@ export function query({ prompt, options }) {
       );
       answer =
         result.behavior === 'allow'
-          ? '按你的选择：' + Object.values(result.updatedInput.answers).join('、')
-          : '没有得到回答';
+          ? copy.choice(Object.values(result.updatedInput.answers))
+          : copy.noAnswer;
     }
     const allowed = await options.canUseTool(
       'Bash',
@@ -188,7 +186,7 @@ export function query({ prompt, options }) {
     };
     write({ type: 'assistant', message: toolMessage });
     emit({ type: 'assistant', uuid: randomUUID(), message: toolMessage, parent_tool_use_id: null });
-    await delay(text.includes('慢') ? 4000 : 200);
+    await delay(/\bslow(?:ly)?\b|慢/i.test(text) ? 4000 : 200);
     if (stopped) {
       stopped = false;
       write({
@@ -217,9 +215,9 @@ export function query({ prompt, options }) {
     };
     write({ type: 'user', message: { role: 'user', content: [result] } });
     emit({ type: 'user', message: { role: 'user', content: [result] }, parent_tool_use_id: null });
-    if (text.includes('后台')) {
+    if (/\bbackground\b|后台/i.test(text)) {
       const taskId = 'task-' + randomUUID().slice(0, 8);
-      tasks.set(taskId, { task_id: taskId, task_type: 'local_bash', description: '后台采集' });
+      tasks.set(taskId, { task_id: taskId, task_type: 'local_bash', description: copy.task });
       emit({
         type: 'system',
         subtype: 'background_tasks_changed',
@@ -230,7 +228,7 @@ export function query({ prompt, options }) {
         type: 'system',
         subtype: 'task_started',
         task_id: taskId,
-        description: '后台采集',
+        description: copy.task,
         is_backgrounded: true,
         session_id: id,
       });
@@ -248,12 +246,12 @@ export function query({ prompt, options }) {
           subtype: 'task_notification',
           task_id: taskId,
           status: 'completed',
-          summary: '后台采集',
+          summary: copy.task,
           session_id: id,
         });
-        systemTurn('后台任务完成，结果已整理');
+        systemTurn(copy.taskFinished);
       }, 1500);
-      answer = '后台任务已启动，完成后汇报';
+      answer = copy.taskStarted;
     }
     reply(answer, answered);
     if (!tasks.size) state('idle');
