@@ -127,13 +127,19 @@ test('unsupported history RPCs recover public turns, preserve pagination and do 
 test('a new Codex thread has an empty live snapshot before the first send', async () => {
   const client = new Fake();
   const read = client.request.bind(client);
+  let legacy = false;
   client.request = (method, params) => {
+    if (method === 'thread/turns/list' && legacy)
+      throw Error('paginated_threads is not supported yet');
     if (method === 'thread/turns/list' || (method === 'thread/read' && params.includeTurns))
-      throw Error(`thread t is not materialized yet; ${method} is unavailable before first user message`);
+      throw Error(
+        `thread t is not materialized yet; ${method} is unavailable before first user message`,
+      );
     return read(method, params);
   };
   const backend = wrap(client);
   assert.deepEqual((await backend.live('t')).turns, []);
+  legacy = true;
   assert.deepEqual(await backend.history('t'), { turns: [], nextCursor: null });
 });
 

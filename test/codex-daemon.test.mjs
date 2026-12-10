@@ -52,7 +52,7 @@ test(
           params?.threadId,
           params?.threadId === 'origin' ? ['waitingOnApproval'] : undefined,
         );
-        if (params?.threadId === 'idle') t.status = { type: 'idle' };
+        if (['idle', 'no-rollout'].includes(params?.threadId)) t.status = { type: 'idle' };
         switch (method) {
           case 'thread/read':
             return send({ id, result: { thread: t } });
@@ -61,6 +61,16 @@ test(
           case 'thread/items/list':
             return send({ id, result: { data: [] } });
           case 'thread/resume':
+            if (params.threadId === 'no-rollout')
+              return send({
+                id,
+                error: { code: -32600, message: 'no rollout found for thread id no-rollout' },
+              });
+            if (params.threadId === 'old-daemon' && params.excludeTurns)
+              return send({
+                id,
+                error: { code: -32602, message: 'list_turns is not supported yet' },
+              });
             send({ id, result: { thread: t, serviceTier: 'priority' } });
             return params.threadId === 'foreign' && send(question(params.threadId));
           case 'model/list':
@@ -91,6 +101,13 @@ test(
     try {
       assert.equal((await backend.live('origin')).pendingAction.originClientOnly, true);
       assert.equal((await backend.live('foreign')).pendingAction.questions[0].id, 'choice');
+      await client.prepare('old-daemon');
+      assert.deepEqual(
+        calls
+          .filter((m) => m.method === 'thread/resume' && m.params.threadId === 'old-daemon')
+          .map((m) => m.params),
+        [{ threadId: 'old-daemon', excludeTurns: true }, { threadId: 'old-daemon' }],
+      );
       const resumes = calls.filter((m) => m.method === 'thread/resume');
       assert.ok(resumes.every((m) => !('approvalPolicy' in m.params) && !('sandbox' in m.params)));
       assert.equal((await backend.live('foreign')).thread.serviceTier, 'priority');
@@ -106,6 +123,8 @@ test(
       const start = calls.find((m) => m.method === 'turn/start');
       assert.equal(start.params.approvalPolicy, undefined);
       assert.equal(start.params.sandboxPolicy, undefined);
+      await client.send('no-rollout', 'first turn from the web', 'no-rollout-input');
+      assert.ok(calls.some((m) => m.method === 'turn/start' && m.params.threadId === 'no-rollout'));
       assert.equal((await client.send('foreign', 'steer', 'input')).id, turn.id);
       assert.equal((await backend.interruptRunning('foreign')).interrupted, true);
       await backend.respond('foreign', '91', { choice: 'A' });

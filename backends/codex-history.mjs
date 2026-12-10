@@ -3,11 +3,15 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 
+export const unsupportedPagination = (error) =>
+  !error.uncertain && /(?:list_turns|paginated_threads) is not supported/i.test(error.message);
+
 export const unsupportedHistory = (error) =>
-  !error.uncertain &&
-  /list_turns is not supported|no rollout found|ephemeral threads do not support|not materialized yet;.*unavailable before first user message|method not found|unknown method/i.test(
-    error.message,
-  );
+  unsupportedPagination(error) ||
+  (!error.uncertain &&
+    /no rollout found|ephemeral threads do not support|not materialized yet;.*unavailable before first user message|method not found|unknown method/i.test(
+      error.message,
+    ));
 export const own = (object, key) => Object.prototype.hasOwnProperty.call(object || {}, key);
 export const normalizeTier = (tier) =>
   tier === 'fast' ? 'priority' : tier === 'default' ? null : tier;

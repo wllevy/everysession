@@ -4,6 +4,7 @@ import { mkdir, open, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { codexExecutionParams } from './transport.mjs';
+import { unsupportedHistory, unsupportedPagination } from './codex-history.mjs';
 
 import { CodexRpc, outcome } from './codex-rpc.mjs';
 
@@ -66,8 +67,7 @@ export class CodexClient extends EventEmitter {
     let work = this.attaching.get(id);
     if (!work) {
       // A loaded shared thread can add us as a listener without policy overrides.
-      work = this.rpc
-        .request('thread/resume', { threadId: id, excludeTurns: true })
+      work = this.resume(id, true)
         .then((resumed) => {
           this.attached.add(id);
           if (Object.hasOwn(resumed, 'serviceTier')) this.serviceTiers.set(id, resumed.serviceTier);
@@ -76,6 +76,15 @@ export class CodexClient extends EventEmitter {
       this.attaching.set(id, work);
     }
     await work;
+  }
+  async resume(id, preservePolicy = false) {
+    const client = preservePolicy ? this.rpc : this;
+    try {
+      return await client.request('thread/resume', { threadId: id, excludeTurns: true });
+    } catch (error) {
+      if (!unsupportedPagination(error)) throw error;
+      return client.request('thread/resume', { threadId: id });
+    }
   }
   async create(_backend, cwd, settings = {}) {
     if (cwd === '~' || /^~[\\/]/.test(cwd)) cwd = resolve(homedir(), cwd.slice(2));
@@ -132,11 +141,15 @@ export class CodexClient extends EventEmitter {
     if (this.attached.has(id)) return;
     const { thread } = await this.request('thread/read', { threadId: id });
     if (this.shared && !['notLoaded', 'unloaded'].includes(thread.status.type)) {
-      await this.attach(id);
+      try {
+        await this.attach(id);
+      } catch (error) {
+        // A thread opened by another client can be loaded before it has a rollout to resume.
+        if (!unsupportedHistory(error)) throw error;
+      }
       return;
     }
-    if (['notLoaded', 'unloaded'].includes(thread.status.type))
-      await this.request('thread/resume', { threadId: id, excludeTurns: true });
+    if (['notLoaded', 'unloaded'].includes(thread.status.type)) await this.resume(id);
     this.attached.add(id);
   }
   async settingsPatch(id, thread, settings) {
