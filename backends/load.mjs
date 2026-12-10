@@ -1,5 +1,6 @@
 import { appError } from '../shared/errors.mjs';
 import { CodexBackend } from './codex.mjs';
+import { CodexDesktopClient } from './codex-desktop.mjs';
 import { CodexClient } from './codex-client.mjs';
 import { ClaudeBackend } from './claude.mjs';
 import { AntigravityBackend } from './antigravity.mjs';
@@ -12,10 +13,11 @@ export function loadBackend(entry, dataDir) {
   if (kind === 'antigravity') return new AntigravityBackend(entry, dataDir);
   if (kind === 'claude') return new ClaudeBackend(entry, dataDir);
   if (kind !== 'codex') throw appError('backendUnsupported', { backend: kind });
-  const transport = entry.transport ?? (process.platform === 'win32' ? 'stdio' : 'daemon');
-  if (!['daemon', 'stdio'].includes(transport))
+  const transport = entry.transport ?? (process.platform === 'win32' ? 'desktop' : 'daemon');
+  if (!['daemon', 'desktop', 'stdio'].includes(transport))
     throw appError('codexTransportUnsupported', { transport });
-  const client = new CodexClient({ ...entry, transport });
+  const Client = transport === 'desktop' ? CodexDesktopClient : CodexClient;
+  const client = new Client({ ...entry, transport });
   cacheModels(client);
   return new CodexBackend(entry, client);
 }

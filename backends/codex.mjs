@@ -28,6 +28,7 @@ export class CodexBackend extends Backend {
       // Pending requests from this connector’s app-server.
       this.requests = new Map();
       this.permissionNotices = new Map();
+      this.externalRequests = new Map();
       // Speed changes made here that the rollout file has not recorded yet.
       this.tiers = new Map();
       client.on?.('serverRequest', (m) => {
@@ -57,14 +58,17 @@ export class CodexBackend extends Backend {
         if (m.method === 'serverRequest/resolved') this.requests.delete(String(m.params.requestId));
         if (m.method === 'thread/settings/updated' && own(m.params.threadSettings, 'serviceTier'))
           this.tiers.set(m.params.threadId, normalizeTier(m.params.threadSettings.serviceTier));
-        if (m.method === 'turn/completed')
-          for (const [key, p] of this.requests)
-            if (p.params.threadId === m.params.threadId && p.params.turnId === m.params.turn?.id)
-              this.requests.delete(key);
+        if (m.method === 'turn/completed') {
+          const ended = (p) => p.threadId === m.params.threadId && p.turnId === m.params.turn?.id;
+          for (const [key, p] of this.requests) if (ended(p.params)) this.requests.delete(key);
+          for (const [key, p] of this.externalRequests)
+            if (ended(p)) this.externalRequests.delete(key);
+        }
       });
       client.on?.('disconnected', () => {
         this.requests.clear();
         this.permissionNotices.clear();
+        this.externalRequests.clear();
         this.tiers.clear();
       });
     }
@@ -85,11 +89,16 @@ export class CodexBackend extends Backend {
     const snap = await this.client.snapshot(id, options);
     if (!this.nativeInput) return snap;
     const { thread } = await this.read('thread/read', { threadId: id });
-    const persisted = this.client.serviceTiers?.has(id)
-      ? normalizeTier(this.client.serviceTiers.get(id))
-      : await this.readTier(thread.path);
+    const desktopSettings = snap.desktopState?.latestThreadSettings;
+    const hasDesktopTier = own(desktopSettings, 'serviceTier');
+    const persisted = hasDesktopTier
+      ? normalizeTier(desktopSettings.serviceTier)
+      : this.client.serviceTiers?.has(id)
+        ? normalizeTier(this.client.serviceTiers.get(id))
+        : await this.readTier(thread.path);
     if (persisted !== undefined || this.tiers.has(id)) {
-      snap.thread.serviceTier = this.tiers.has(id) ? this.tiers.get(id) : persisted;
+      snap.thread.serviceTier =
+        hasDesktopTier || !this.tiers.has(id) ? persisted : this.tiers.get(id);
       if (persisted !== undefined && this.tiers.get(id) === persisted) this.tiers.delete(id);
       snap.thread.serviceTierSource = 'session';
     } else {
@@ -98,7 +107,9 @@ export class CodexBackend extends Backend {
       snap.thread.serviceTierSource = 'default';
     }
     snap.permissionNotice = this.permissionNotices.get(id);
-    const p = [...this.requests.values()].find((p) => p.params.threadId === id);
+    const p = snap.thread.desktopOwned
+      ? snap.desktopState?.requests?.find((p) => p.method === inputMethod)
+      : [...this.requests.values()].find((p) => p.params.threadId === id);
     if (p) {
       snap.pendingAction =
         p.method === inputMethod
@@ -118,7 +129,12 @@ export class CodexBackend extends Backend {
                 !p.params.availableDecisions || p.params.availableDecisions.includes('accept'),
             };
     }
-    if (p) this.permissionNotices.delete(id);
+    if (p) {
+      this.permissionNotices.delete(id);
+      snap.permissionNotice = undefined;
+    } else if ([...this.externalRequests.values()].some((params) => params.threadId === id)) {
+      snap.permissionNotice = errorPayload(appError('codexOriginClient'));
+    }
     if (!snap.pendingAction) {
       const flags = snap.thread.status.activeFlags || [];
       const kind = flags.includes('waitingOnUserInput')
@@ -131,9 +147,31 @@ export class CodexBackend extends Backend {
     return snap;
   }
   canSendWhileRunning(session) {
-    return this.client.running?.has(session) ?? this.nativeInput;
+    return (
+      this.client.canSendWhileRunning?.(session) ??
+      this.client.running?.has(session) ??
+      this.nativeInput
+    );
+  }
+  decorate(thread) {
+    const decorated = super.decorate(thread);
+    return thread.desktopOwned ? { ...decorated, status: thread.status } : decorated;
+  }
+  async threadState(thread, fromSnapshot = false) {
+    if (this.client.desktopThread && !fromSnapshot)
+      thread = await this.client.desktopThread(thread);
+    return this.decorate(thread);
   }
   async interruptRunning(session) {
+    if (this.client.desktop) {
+      const snap = await this.snapshot(session);
+      if (snap.thread.desktopOwned) {
+        const turn = snap.turns.find((turn) => turn.status === 'inProgress');
+        if (!turn && snap.thread.status.type === 'active') throw appError('codexActiveTurnUnknown');
+        if (turn) await this.client.interrupt(session, turn.id);
+        return { interrupted: !!turn };
+      }
+    }
     if (!this.client.running) return super.interruptRunning(session);
     if (this.client.shared) await this.snapshot(session);
     const turn = this.client.running.get(session);
@@ -214,7 +252,10 @@ export class CodexBackend extends Backend {
     if (!this.nativeInput) return this.client.updateSettings(id, patch);
     if (own(patch, 'serviceTier')) {
       const models = await this.client.models(id);
-      const { thread } = await this.read('thread/read', { threadId: id });
+      const { thread: metadata } = await this.read('thread/read', { threadId: id });
+      const thread = this.client.desktopThread
+        ? await this.client.desktopThread(metadata)
+        : metadata;
       const model = models.find((m) => m.model === (patch.model || thread.model));
       const tiers =
         model?.serviceTiers?.map((t) => t.id) ||
@@ -240,7 +281,8 @@ export class CodexBackend extends Backend {
   }
   async respond(id, actionId, answer) {
     if (!this.nativeInput) return super.respond(id, actionId, answer);
-    const p = this.requests.get(String(actionId));
+    const desktop = await this.client.desktopQuestion?.(id, actionId);
+    const p = desktop ? desktop.request : this.requests.get(String(actionId));
     if (!p || p.params.threadId !== id) {
       if (this.client.respond) return this.client.respond(id, actionId, answer);
       throw rejected(appError('approvalResolved'));
@@ -268,13 +310,17 @@ export class CodexBackend extends Backend {
         throw rejected(approvalNeeded());
       result = { decision };
     }
-    await this.client.reply({ id: p.id, result }, p.channel);
-    this.requests.delete(String(actionId));
+    if (desktop) await this.client.answerDesktop(id, desktop.owner, p.id, result);
+    else {
+      await this.client.reply({ id: p.id, result }, p.channel);
+      this.requests.delete(String(actionId));
+    }
     return { ok: true };
   }
   async compact(session) {
     if (!this.canCompact) return super.compact(session);
     const snap = await this.snapshot(session);
+    if (snap.thread.desktopOwned) throw appError('codexDesktopCompactUnsupported');
     if (this.decorate(snap.thread).status.type === 'active') throw appError('compactWhileRunning');
     await this.client.prepare(session);
     return this.client.request('thread/compact/start', { threadId: session });

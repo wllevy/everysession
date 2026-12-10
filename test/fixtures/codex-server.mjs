@@ -25,7 +25,13 @@ const methods = {
   'thread/items/list': () => ({ data: [{ turnId: 'past', item: past.items[0] }] }),
   'config/read': () => ({ config: {} }),
   'model/list': () => ({
-    data: [{ model: 'example-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }],
+    data: [
+      {
+        model: 'example-model',
+        supportedReasoningEfforts: [{ reasoningEffort: 'high' }],
+        serviceTiers: [{ id: 'priority' }],
+      },
+    ],
   }),
   'thread/resume': () => ({ thread }),
   'thread/start': () => ({ thread: { ...thread, id: 'new' } }),

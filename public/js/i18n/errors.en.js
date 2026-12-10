@@ -149,4 +149,20 @@ export default {
   codexDaemonConnectFailed: 'Could not connect to the Codex daemon socket at {path}.',
   codexTransportUnsupported: 'Unsupported Codex transport: {transport}.',
   codexOriginClient: 'Handle this request in the client that started the turn.',
+  codexDesktopUnavailable:
+    'Codex Desktop IPC is unavailable. Open the desktop application or use stdio.',
+  codexDesktopPipeAbsent: 'The Codex Desktop IPC pipe does not exist.',
+  codexDesktopDisconnected: 'Codex Desktop disconnected. Verify the outcome in the desktop client.',
+  codexDesktopTimeout: 'Codex Desktop timed out on {method}. Verify the outcome before retrying.',
+  codexDesktopConnectTimeout: 'Connecting to Codex Desktop timed out.',
+  codexDesktopHandshakeFailed: 'Codex Desktop did not complete its IPC handshake.',
+  codexDesktopRequestFailed: 'Codex Desktop rejected or could not confirm the request ({reason}).',
+  codexDesktopInvalidFrame: 'Codex Desktop sent an invalid IPC frame. Verify any pending action.',
+  codexDesktopStateTimeout: 'Codex Desktop did not send the latest session state.',
+  codexDesktopTurnUnknown:
+    'Codex Desktop did not return the submitted turn. Verify the outcome before retrying.',
+  codexDesktopSettingsNotApplied: 'Codex Desktop did not apply the settings.',
+  codexDesktopCompactUnsupported: 'Compact this session from the Codex Desktop application.',
+  codexActiveTurnUnknown:
+    'The active turn could not be identified. Stop it in the originating client.',
 };

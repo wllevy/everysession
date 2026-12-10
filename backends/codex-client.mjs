@@ -35,6 +35,7 @@ export class CodexClient extends EventEmitter {
       ) {
         this.attached.delete(id);
         this.running.delete(id);
+        this.serviceTiers.delete(id);
       }
       this.emit('notification', message);
     });
@@ -100,7 +101,10 @@ export class CodexClient extends EventEmitter {
       sortDirection: 'desc',
     });
     const active = data.find((turn) => turn.status === 'inProgress');
-    if (this.shared && thread.status.type === 'active' && active) this.running.set(id, active.id);
+    if (this.shared) {
+      if (thread.status.type !== 'active') this.running.delete(id);
+      else if (active) this.running.set(id, active.id);
+    }
     return { thread, turns: data };
   }
   async history(id, cursor) {

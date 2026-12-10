@@ -197,10 +197,11 @@ function Settings({ target, thread, capability }) {
       html`<br />${thread.actualReasoningEffortCurrent ? t('thisTurn') : t('previousTurn')} —
         ${t('actualEffort', { effort: thread.actualReasoningEffort ?? t('unspecified') })}`}
     </p>`}
-    ${(context || capability?.compact) && html`<h3>${t('context')}</h3>`}
+    ${(context || (capability?.compact && !thread?.desktopOwned)) && html`<h3>${t('context')}</h3>`}
     ${context &&
     html`<p class=${'context-usage' + (context.high ? ' high' : '')}>${context.detail}</p>`}
     ${capability?.compact &&
+    !thread?.desktopOwned &&
     html`<p class="sub">${t('contextCompactionHint')}</p>
       <button
         type="button"

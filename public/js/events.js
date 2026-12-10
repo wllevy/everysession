@@ -85,7 +85,7 @@ export async function connectEvents() {
       !document.hidden &&
       s.route.session &&
       live &&
-      isActive(stateOf({ ...live.thread, turns: live.turns })) &&
+      (live.thread.desktopOwned || isActive(stateOf({ ...live.thread, turns: live.turns }))) &&
       Date.now() - lastEvent >= 10000
     )
       liveUpdates(s.route);
