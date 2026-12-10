@@ -176,7 +176,7 @@ export function Session() {
         thread=${thread}
         online=${device?.online}
         running=${isActive(state)}
-        nativeInput=${capability?.nativeInput}
+        nativeInput=${thread?.canSteer ?? capability?.nativeInput}
         pending=${view.live?.pendingAction}
         capability=${capability}
       />

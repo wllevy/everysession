@@ -24,6 +24,7 @@ export function threadMeta(t) {
     actualReasoningEffort: t.actualReasoningEffort,
     actualReasoningEffortCurrent: t.actualReasoningEffortCurrent,
     desktopOwned: t.desktopOwned || undefined,
+    canSteer: t.canSteer,
     managed: t.managed,
     openInTerminal: t.openInTerminal || undefined,
     backgroundTasks: t.backgroundTasks?.length ? t.backgroundTasks.slice(0, 10) : undefined,

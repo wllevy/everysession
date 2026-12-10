@@ -139,7 +139,7 @@ export class CodexBackend extends Backend {
       const flags = snap.thread.status.activeFlags || [];
       const kind = flags.includes('waitingOnUserInput')
         ? 'input'
-        : flags.includes('waitingOnApproval')
+        : flags.includes('waitingOnApproval') || snap.desktopState?.requests?.length
           ? 'approval'
           : null;
       if (kind) snap.pendingAction = { kind, originClientOnly: true };
@@ -209,6 +209,9 @@ export class CodexBackend extends Backend {
   async liveSnapshot(session) {
     const snap = await super.liveSnapshot(session);
     snap.thread.context = this.monitor?.context(session) || undefined;
+    snap.thread.canSteer = this.canSendWhileRunning(session);
+    if (snap.thread.status.derived && !snap.pendingAction && !snap.permissionNotice)
+      snap.permissionNotice = errorPayload(appError('codexExternalLive'));
     return snap;
   }
   async readThread(id) {

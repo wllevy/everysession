@@ -36,6 +36,8 @@ export default {
   codexClientClosed: 'Codex client is closed',
   codexConnectionClosed: 'Codex connection closed',
   codexDisconnected: 'Codex connection closed. Check the session before retrying.',
+  codexExternalLive:
+    'This turn is running outside the connector. Use the originating client to stop it, approve actions, or answer questions.',
   codexExternalTurn: 'Stop the turn in the Codex client that started it.',
   codexStartFailed: 'Cannot start Codex: {detail}',
   codexTimeout: 'Codex response timed out: {method}',

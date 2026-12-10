@@ -52,6 +52,7 @@ test(
           params?.threadId,
           params?.threadId === 'origin' ? ['waitingOnApproval'] : undefined,
         );
+        if (params?.threadId === 'idle') t.status = { type: 'idle' };
         switch (method) {
           case 'thread/read':
             return send({ id, result: { thread: t } });
@@ -62,6 +63,13 @@ test(
           case 'thread/resume':
             send({ id, result: { thread: t, serviceTier: 'priority' } });
             return params.threadId === 'foreign' && send(question(params.threadId));
+          case 'model/list':
+            return send({
+              id,
+              result: { data: [{ model: 'test', serviceTiers: [{ id: 'priority' }] }] },
+            });
+          case 'turn/start':
+            return send({ id, result: { turn } });
           case 'config/read':
             return send({ id, result: { config: {} } });
           case 'turn/steer':
@@ -86,6 +94,18 @@ test(
       const resumes = calls.filter((m) => m.method === 'thread/resume');
       assert.ok(resumes.every((m) => !('approvalPolicy' in m.params) && !('sandbox' in m.params)));
       assert.equal((await backend.live('foreign')).thread.serviceTier, 'priority');
+      await assert.rejects(backend.settings('foreign', { serviceTier: 'unknown' }), {
+        code: 'speedUnsupported',
+      });
+      await backend.settings('foreign', { serviceTier: 'priority' });
+      assert.equal(
+        calls.find((m) => m.method === 'thread/settings/update').params.serviceTier,
+        'priority',
+      );
+      await client.send('idle', 'new turn fixture', 'idle-input');
+      const start = calls.find((m) => m.method === 'turn/start');
+      assert.equal(start.params.approvalPolicy, undefined);
+      assert.equal(start.params.sandboxPolicy, undefined);
       assert.equal((await client.send('foreign', 'steer', 'input')).id, turn.id);
       assert.equal((await backend.interruptRunning('foreign')).interrupted, true);
       await backend.respond('foreign', '91', { choice: 'A' });
@@ -102,6 +122,25 @@ test(
       );
       await resolved;
       assert.equal((await backend.snapshot('foreign')).pendingAction.originClientOnly, true);
+
+      const delivered = once(client, 'serverRequest');
+      active.send(
+        JSON.stringify({
+          id: 92,
+          method: 'item/commandExecution/requestApproval',
+          params: {
+            threadId: 'origin',
+            turnId: turn.id,
+            command: 'test',
+            availableDecisions: ['decline'],
+          },
+        }),
+      );
+      await delivered;
+      assert.equal((await backend.live('origin')).pendingAction.canApprove, false);
+      await backend.respond('origin', '92', 'decline');
+      await client.request('sentinel');
+      assert.deepEqual(replies[1], { id: 92, result: { decision: 'decline' } });
 
       await assert.rejects(client.request('silent/write'), {
         outcome: 'uncertain',

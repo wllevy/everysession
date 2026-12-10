@@ -23,17 +23,36 @@ Hub 和各设备都需要 Node.js 24 或更新版本。复制项目后运行 `np
 
 把 [连接器示例](examples/agent.json) 复制到设备的 `~/.config/everysession/agent.json`。设置与 Hub 对应的设备 ID、令牌和 `wss://<域名>/agent` 地址，只留下要使用的后端，并为每个后端指定稳定 ID。将配置权限设为 `0600`，运行 `npm run agent`。
 
-- Codex 安装并登录 CLI。连接器自行启动 `codex app-server`，首发不接 Windows 桌面 IPC。
+- Codex 安装并登录 CLI。共用守护进程已在 Codex 0.175.0 验证。
 - Claude Code 安装并登录 CLI，按需设置 `executable` 和 `configDir`。
 - Antigravity 安装 `agy`，运行 `agy acp --login` 登录。
 
 数据默认在 `~/.local/share/everysession` 下分别保存。Windows 平台默认使用 `%LOCALAPPDATA%\EverySession` 保存配置和数据。配置文件可用 `EVERYSESSION_HUB_CONFIG` 或 `EVERYSESSION_AGENT_CONFIG` 覆盖，数据目录可用配置中的 `dataDir` 覆盖。在项目目录运行 `npm install -g .` 可安装可选命令 `everysession-bridge`。
 
+### Codex 传输方式
+
+在 `agent.json` 的 Codex 后端设置 `transport`。示例面向 Linux，省略这个字段会按平台选择。
+
+| 方式      | 行为                                                                                                                                                                                                                                                                                                                                |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `daemon`  | Linux 和 macOS 默认。通过 Unix 套接字上的 WebSocket 连接共享守护进程。默认地址是 `~/.codex/app-server-control/app-server-control.sock`，设置了 `CODEX_HOME` 时以它为准。可以用 `socketPath` 指定其他地址。缺少套接字时连接器尝试用后端环境启动守护进程，启动位置由 Codex home 决定。若由其他服务管理，设 `daemonAutoStart: false`。 |
+| `desktop` | Windows 默认。实验功能，桌面升级可能改变协议。历史和连接器自己的轮次走 stdio，桌面持有的会话从命名管道获取实时状态，并通过它提交输入、修改设置、停止和回答原生提问。桌面持有的会话请在桌面应用里压缩，也请在那里处理网页收不到的审批。可用 `command` 或 `EVERYSESSION_CODEX_EXECUTABLE` 指定可执行文件。                            |
+| `stdio`   | 启动独立 app-server。用于隔离会话，或作为共享守护进程和桌面 IPC 的后备。                                                                                                                                                                                                                                                            |
+
+想从网页控制终端会话，推荐让终端和连接器使用同一个守护进程。
+
+```sh
+codex app-server daemon version
+codex --remote "unix://${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock"
+```
+
+Codex 0.175.0 也接受 `unix://` 作为默认套接字地址。自定义 `socketPath` 时，用对应的绝对路径。打开共享守护进程上的活跃会话时，连接器会订阅它。如果审批或提问没送达网页连接，网页会提示在发起轮次的客户端里处理。普通终端 `codex` 有自己的进程，网页可以读历史并从记录推断活动。轮次仍要在所属终端控制。
+
 ## 权限与安全
 
 一个 Hub 口令允许访问所有连接设备的文件和会话，并以连接器用户及后端配置的权限执行代码。登录 Cookie 有效期为 30 天。详见 [安全说明](SECURITY.md)。
 
-后端默认使用 `execution: "default"`。Codex 可在网页答复命令、文件审批及问题。Claude 和 Antigravity 会拒绝需要额外批准的工具请求，Claude 的模型提问仍可在网页回答。需要免审批执行时，明确将对应后端设为 `execution: "yolo"`，然后重启连接器。
+后端默认使用 `execution: "default"`。共享守护进程上的已有线程保留原执行策略，桌面持有的线程也继承桌面里的策略。Codex 可在网页答复已送达的命令、文件审批及问题。Claude 和 Antigravity 会拒绝需要额外批准的工具请求，Claude 的模型提问仍可在网页回答。需要免审批执行时，明确将对应后端设为 `execution: "yolo"`，然后重启连接器。共享守护进程里，显式 `yolo` 对网页轮次的权限设置可能影响同一线程的其他客户端。需要隔离时使用独立 Codex home 或 stdio。
 
 ## 设备代理
 
@@ -49,6 +68,12 @@ node deploy/session-proxy/controller.mjs serve
 配置默认为 `~/.config/everysession/proxy/proxy.json`。用 `EVERYSESSION_PROXY_DIR` 覆盖目录，用 `EVERYSESSION_SING_BOX` 指定 sing-box。SSH 出口使用本机 SSH 别名。HTTP 和 SOCKS5 可用密码认证，凭据在浏览器加密后由设备保存到权限为 `0600` 的 `secrets.json`。
 
 默认位置缺少配置时，setup 会复制旧的 `~/.config/agent-sessions/proxy/proxy.json`，保留原文件。v1 配置会在新目录内备份为 `proxy.json.v1` 并迁移。若旧代理还在运行，先用 `EVERYSESSION_PROXY_PORT_START` 选择不同的入口端口段。
+
+### 给 Codex 守护进程设置代理
+
+守护进程在启动时读取代理环境。连接器负责启动时，会注入该后端的固定本地 HTTP 入口。已在运行的守护进程继续使用原环境。多个后端连接同一个守护进程时，共享这个进程的代理出口。
+
+应用新的代理环境前，先安排正在运行的轮次结束。`codex app-server daemon version` 显示 `pid` 时，按 [英文说明的命令](README.md#proxy-environment-for-the-codex-daemon) 在代理环境中重启。由 systemd 管理时，在对应的 Codex 用户单元里设置 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写变量，再重启该单元。代理入口固定后，网页更换上游无须重启守护进程。
 
 ## 使用 systemd 用户服务
 

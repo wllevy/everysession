@@ -180,12 +180,12 @@ export class CodexClient extends EventEmitter {
   }
   async send(id, text, inputId, files = []) {
     const params = this.turnInput(id, text, inputId, files);
+    if (!this.running.has(id)) await this.prepare(id);
     const expectedTurnId = this.running.get(id);
     if (expectedTurnId) {
       const result = await this.request('turn/steer', { ...params, expectedTurnId });
       return { id: result.turnId };
     }
-    await this.prepare(id);
     this.starting.add(id);
     try {
       const { turn } = await this.request('turn/start', params);

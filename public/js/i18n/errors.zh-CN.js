@@ -35,6 +35,7 @@ export default {
   codexClientClosed: 'Codex 客户端已关闭。',
   codexConnectionClosed: 'Codex 连接已关闭。',
   codexDisconnected: 'Codex 连接已关闭。请先核对会话再重试。',
+  codexExternalLive: '这一轮正在其他客户端运行。请在发起它的客户端里停止、审批或回答问题。',
   codexExternalTurn: '请在运行此会话的 Codex 客户端中停止当前轮次。',
   codexStartFailed: '无法启动 Codex。{detail}',
   codexTimeout: 'Codex 请求 {method} 超时。',
