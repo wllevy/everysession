@@ -44,7 +44,7 @@ Open <http://127.0.0.1:18450> and sign in with `dev`. You get three simulated de
 
 You need a **Hub** (one machine you can reach over HTTPS) and a **connector** on each device whose agents you want to use. The Hub can run on one of those devices.
 
-**1. Hub.** Copy [`examples/hub.json`](examples/hub.json) to `~/.config/everysession/hub.json`, set your HTTPS origin, a strong password and one random token per device, then run `npm start`. The Hub listens on `127.0.0.1` only, so put an HTTPS reverse proxy in front of it. There is a [Caddy example](docs/setup.md#connect-real-devices-on-linux).
+**1. Hub.** Copy [`examples/hub.json`](examples/hub.json) to `~/.config/everysession/hub.json`, set your HTTPS origin, a strong password and one random token per device, then run `npm start`. The Hub listens on `127.0.0.1` only, so put an HTTPS reverse proxy in front of it. See [HTTPS access options](docs/setup.md#reach-a-hub-on-a-private-network).
 
 **2. Devices.** Copy [`examples/agent.json`](examples/agent.json) to `~/.config/everysession/agent.json`, set the device ID, its token and `wss://<your-hub>/agent`, keep the agents you use, then run `npm run agent` as the user who owns those sessions.
 
@@ -58,7 +58,7 @@ You need a **Hub** (one machine you can reach over HTTPS) and a **connector** on
 
 **4. Keep it running.** systemd user units for the Hub, connector and proxy are in [`deploy/systemd`](deploy/systemd). See [Run as user services](docs/setup.md#run-as-user-services-on-linux).
 
-Windows works for the connector. Codex there uses the same shared daemon. Sessions owned by the Codex desktop app are read-only unless the app exposes its desktop IPC. Details are in the [setup guide](docs/setup.md#windows-shared-daemon).
+Windows works for the connector. Codex there uses the same shared daemon. Sessions owned by the Codex desktop app are read-only unless the app exposes its desktop IPC. See the [Windows setup guide](docs/setup.md#run-the-connector-at-logon-on-windows) and the [logon task examples](deploy/windows).
 
 ## Before you expose it
 

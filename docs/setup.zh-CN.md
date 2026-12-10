@@ -52,6 +52,34 @@ Windows 连接器通过 Codex 自带的 `app-server proxy` 访问 AF_UNIX 控制
 
 连接器会自动检测桌面 IPC，并在「设备」里显示它是否可用。如果桌面应用没有提供兼容的 IPC，桌面应用创建的会话仅供阅读。IPC 可用时，网页可查看桌面实时状态、发送输入、修改设置、停止轮次并回答原生提问。
 
+## 在 Windows 登录时启动连接器
+
+在项目目录运行 `npm ci`，参考[连接器示例](../examples/agent.json) 填写 `%LOCALAPPDATA%\EverySession\agent.json`。用拥有 Agent 会话的 Windows 用户打开 PowerShell，运行[连接器安装脚本](../deploy/windows/install-connector.ps1)。
+
+```powershell
+.\deploy\windows\install-connector.ps1
+schtasks /run /tn "EverySession Connector"
+```
+
+任务使用 **InteractiveToken**，在该用户登录时进入交互会话。任务运行 `agent-supervisor.mjs`，连接器退出后固定等待 5 秒再启动。运行日志写到连接器数据目录的 `connector.log`，超过 1 MB 时轮转一次。supervisor 运行时还会写入 `supervisor.pid`。supervisor 本身失败时由计划任务重试。[Windows 计划任务文档](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
+
+用 `-ProjectDirectory`、`-ConfigPath`、`-NodePath`、`-TaskName` 可以指定项目目录、配置路径、`node.exe` 的绝对路径和任务名。默认根据脚本位置找项目，在 PATH 里找 `node.exe`。如果设置了 `EVERYSESSION_AGENT_CONFIG`，请与 `-ConfigPath` 保持一致。卸载时用 `-Uninstall` 并传入原任务名，连接器数据会留在磁盘上。
+
+### 登录时常驻设备代理（可选）
+
+安装用户能运行的 `sing-box.exe` 和 `curl.exe`，SSH 出口还需要 OpenSSH。先运行 setup，再注册[代理任务](../deploy/windows/install-proxy.ps1)。
+
+```powershell
+node .\deploy\session-proxy\controller.mjs setup "$env:LOCALAPPDATA\EverySession\agent.json"
+.\deploy\windows\install-proxy.ps1
+schtasks /run /tn "EverySession Proxy"
+schtasks /run /tn "EverySession Connector"
+```
+
+手动启动时先起代理。setup 后若连接器已在运行，请重启连接器。代理任务运行 `controller.mjs serve`，支持 `-NodePath`、`-ProjectDirectory`、`-TaskName` 和 `-Uninstall`。两个安装脚本也支持用 `-EnvironmentFile` 传入 Node 环境变量文件。例如 sing-box 不在 PATH 时，可在代理任务的文件里填 `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe`。如果指定 `EVERYSESSION_PROXY_DIR`，setup 和两个任务均用同一目录。出口绑定方法见[设备代理](proxy.zh-CN.md)。
+
+使用 Codex 共享守护进程时，默认启用的 `daemonAutoStart` 会让连接器在守护进程缺失时运行 `codex app-server daemon start`，并注入 Codex 后端的代理环境。已在运行的守护进程沿用自身的启动环境。见 [Codex 守护进程的代理环境](proxy.zh-CN.md#给-codex-守护进程设置代理)。
+
 ## 访问内网里的 Hub
 
 Hub 保持监听 `127.0.0.1:18449`。选定一个 HTTPS 域名，把浏览器地址填入 `hub.json` 的 `origin`，末尾不加斜杠，例如 `https://sessions.example.com`。每台设备的 `agent.json` 使用同一域名，协议改为 `wss`，路径加上 `/agent`，例如 `wss://sessions.example.com/agent`。

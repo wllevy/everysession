@@ -56,6 +56,34 @@ The Windows connector uses Codex's own `app-server proxy` to reach the AF_UNIX c
 
 The connector detects desktop IPC as an optional capability and displays its availability in Devices. Sessions created in the desktop app are read-only when it provides no compatible IPC. When the pipe is available, the connector can follow the desktop owner for live state, input, stopping, settings, and native questions.
 
+## Run the connector at logon on Windows
+
+Run `npm ci` in the checkout and configure `%LOCALAPPDATA%\EverySession\agent.json` using the [connector example](../examples/agent.json). From PowerShell, install the [connector task](../deploy/windows/install-connector.ps1) as the Windows user who owns the sessions.
+
+```powershell
+.\deploy\windows\install-connector.ps1
+schtasks /run /tn "EverySession Connector"
+```
+
+The task runs at logon using **InteractiveToken** (only while this user is logged on), so the connector can access the user's desktop session. It runs `agent-supervisor.mjs`, which restarts an exited connector after a fixed five-second delay. The supervisor writes `connector.log` in the connector data directory and rotates it once at 1 MB. It also writes `supervisor.pid` while running. Task Scheduler retries the supervisor itself if it fails. [Windows ScheduledTasks reference](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtaskprincipal)
+
+Use `-ProjectDirectory`, `-ConfigPath`, `-NodePath`, and `-TaskName` to override the checkout, configuration, absolute path to `node.exe`, and task name. By default the installer finds the checkout relative to the script and resolves `node.exe` from PATH. If you set `EVERYSESSION_AGENT_CONFIG`, keep it consistent with `-ConfigPath`. Use `-Uninstall` with the same task name to stop and remove the task. The task leaves connector data on disk.
+
+### Start the device proxy at logon (optional)
+
+Install `sing-box.exe` and `curl.exe` where the logon user can run them. Install OpenSSH if you use SSH exits. Run setup before registering the [proxy task](../deploy/windows/install-proxy.ps1).
+
+```powershell
+node .\deploy\session-proxy\controller.mjs setup "$env:LOCALAPPDATA\EverySession\agent.json"
+.\deploy\windows\install-proxy.ps1
+schtasks /run /tn "EverySession Proxy"
+schtasks /run /tn "EverySession Connector"
+```
+
+Start the proxy task first when starting both manually or restart an already running connector after setup. The proxy task runs `controller.mjs serve`. Use `-NodePath`, `-ProjectDirectory`, `-TaskName`, or `-Uninstall` as with the connector. For a custom environment, both installers accept `-EnvironmentFile` pointing to a Node env file. For example, put `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe` in the proxy task's file if sing-box is outside PATH. Use the same `EVERYSESSION_PROXY_DIR` for setup and both tasks if you override it. See [Device proxy](proxy.md) for backend bindings.
+
+With the shared Codex transport, leave `daemonAutoStart` enabled if you want the connector to run `codex app-server daemon start` when the daemon is missing. It passes the Codex backend's proxy environment at launch. An existing daemon keeps the environment of the process that started it. See [Proxy environment for the Codex daemon](proxy.md#proxy-environment-for-the-codex-daemon).
+
 ## Reach a Hub on a private network
 
 Keep the Hub listening on `127.0.0.1:18449`. Choose a single HTTPS hostname. In `hub.json`, set `origin` to the browser URL without a trailing slash, such as `https://sessions.example.com`. In each `agent.json`, set `url` to the same host with the `wss` scheme and the `/agent` path, such as `wss://sessions.example.com/agent`.

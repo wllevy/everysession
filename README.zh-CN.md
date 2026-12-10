@@ -41,7 +41,7 @@ npm run dev
 
 需要一个 **Hub**（一台能通过 HTTPS 访问到的机器），以及在每台要接入的设备上运行一个**连接器**。Hub 也可以跑在其中一台设备上。
 
-**1. Hub。** 把 [`examples/hub.json`](examples/hub.json) 复制到 `~/.config/everysession/hub.json`，填上 HTTPS 地址、强口令和每台设备各自的随机令牌，然后运行 `npm start`。Hub 只监听 `127.0.0.1`，前面要放 HTTPS 反向代理，可参考 [Caddy 示例](docs/setup.md#connect-real-devices-on-linux)。
+**1. Hub。** 把 [`examples/hub.json`](examples/hub.json) 复制到 `~/.config/everysession/hub.json`，填上 HTTPS 地址、强口令和每台设备各自的随机令牌，然后运行 `npm start`。Hub 只监听 `127.0.0.1`，前面要放 HTTPS 反向代理，见 [HTTPS 接入方式](docs/setup.zh-CN.md#访问内网里的-hub)。
 
 **2. 设备。** 把 [`examples/agent.json`](examples/agent.json) 复制到 `~/.config/everysession/agent.json`，填上设备 ID、令牌和 `wss://<你的 Hub>/agent`，只保留要用的 Agent，再以拥有这些会话的系统用户运行 `npm run agent`。
 
@@ -55,7 +55,7 @@ npm run dev
 
 **4. 常驻运行。** Hub、连接器和代理的 systemd 用户服务样例在 [`deploy/systemd`](deploy/systemd)，用法见[使用 systemd 用户服务](docs/setup.zh-CN.md#使用-systemd-用户服务)。
 
-连接器也支持 Windows，Codex 同样走共享守护进程。Codex 桌面应用持有的会话在应用不提供桌面 IPC 时只能查看。详见[安装与配置](docs/setup.zh-CN.md#windows-共享守护进程)。
+连接器也支持 Windows，Codex 同样走共享守护进程。Codex 桌面应用持有的会话在应用不提供桌面 IPC 时只能查看。见 [Windows 安装说明](docs/setup.zh-CN.md#在-windows-登录时启动连接器)和[登录任务样例](deploy/windows)。
 
 ## 公开访问之前
 
