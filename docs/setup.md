@@ -83,6 +83,8 @@ schtasks /run /tn "EverySession Connector"
 
 Start the proxy task first when starting both manually or restart an already running connector after setup. The proxy task runs `controller.mjs serve`. Use `-NodePath`, `-ProjectDirectory`, `-TaskName`, or `-Uninstall` as with the connector. For a custom environment, both installers accept `-EnvironmentFile` pointing to a Node env file. For example, put `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe` in the proxy task's file if sing-box is outside PATH. Use the same `EVERYSESSION_PROXY_DIR` for setup and both tasks if you override it. See [Device proxy](proxy.md) for backend bindings.
 
+The connector supervisor restarts the connector. Task Scheduler separately restarts a crashed proxy controller, up to three times at one-minute intervals. On startup the controller automatically recovers a lock left by an exited process and logs the recovery.
+
 With the shared Codex transport, leave `daemonAutoStart` enabled if you want the connector to run `codex app-server daemon start` when the daemon is missing. It passes the Codex backend's proxy environment at launch. An existing daemon keeps the environment of the process that started it. See [Proxy environment for the Codex daemon](proxy.md#proxy-environment-for-the-codex-daemon).
 
 ## Reach a Hub on a private network
@@ -210,3 +212,5 @@ systemctl --user enable --now everysession-proxy.service
 systemctl --user enable --now everysession-connector.service
 journalctl --user -u everysession-hub -u everysession-connector -u everysession-proxy -f
 ```
+
+The proxy user service restarts a crashed controller after five seconds. The controller automatically recovers stale locks and logs the recovery in the journal.

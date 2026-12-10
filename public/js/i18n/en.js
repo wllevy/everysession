@@ -1,7 +1,7 @@
 export default {
   permission: 'Session permissions',
   permissionAsk: 'Ask',
-  permissionAskDetail: 'Use the agent’s standard approval behavior.',
+  permissionAskDetail: 'Use the standard approvals for this agent.',
   permissionAutoEdit: 'Auto-edit',
   permissionAutoEditDetail: 'Allow routine edits. Other tools keep their normal approval rules.',
   permissionCodexAutoEditDetail:

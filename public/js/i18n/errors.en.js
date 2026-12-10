@@ -114,7 +114,7 @@ export default {
   proxySetupRequired: 'Run proxy setup to initialize or migrate the configuration.',
   proxySingBoxCheckFailed: 'sing-box check failed. Check the installation and proxy settings.',
   proxySshAliasInvalid: 'Enter a valid SSH configuration alias.',
-  proxyStaleLock: 'The proxy lock owner exited. Remove the stale lock at {path}.',
+  proxyStaleLock: 'The proxy lock owner exited. Update the device and retry.',
   proxyStopBeforePortChange: 'Stop the proxy controller before changing fixed ports.',
   proxySwitchRestoreCheck:
     'Switch failed. The original configuration was restored. Check that the proxy controller is running.',

@@ -79,6 +79,8 @@ schtasks /run /tn "EverySession Connector"
 
 手动启动时先起代理。setup 后若连接器已在运行，请重启连接器。代理任务运行 `controller.mjs serve`，支持 `-NodePath`、`-ProjectDirectory`、`-TaskName` 和 `-Uninstall`。两个安装脚本也支持用 `-EnvironmentFile` 传入 Node 环境变量文件。例如 sing-box 不在 PATH 时，可在代理任务的文件里填 `EVERYSESSION_SING_BOX=C:/Tools/sing-box.exe`。如果指定 `EVERYSESSION_PROXY_DIR`，setup 和两个任务均用同一目录。出口绑定方法见[设备代理](proxy.zh-CN.md)。
 
+supervisor 会重启退出的连接器。代理控制器崩溃后，由计划任务每隔一分钟重试，最多三次。控制器启动时会自动接管已退出进程留下的锁，并写一条恢复日志。
+
 使用 Codex 共享守护进程时，默认启用的 `daemonAutoStart` 会让连接器在守护进程缺失时运行 `codex app-server daemon start`，并注入 Codex 后端的代理环境。已在运行的守护进程沿用自身的启动环境。见 [Codex 守护进程的代理环境](proxy.zh-CN.md#给-codex-守护进程设置代理)。
 
 ## 访问内网里的 Hub
@@ -204,5 +206,7 @@ systemctl --user enable --now everysession-proxy.service
 systemctl --user enable --now everysession-connector.service
 journalctl --user -u everysession-hub -u everysession-connector -u everysession-proxy -f
 ```
+
+代理用户服务在控制器崩溃后等待五秒再启动。控制器会自动接管过期的锁，并将恢复情况写入 journal。
 
 按设备角色选用命令。Hub 主机启用 Hub，接入设备启用连接器，并按需启用代理。

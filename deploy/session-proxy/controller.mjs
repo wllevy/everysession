@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { defaultAgentConfig } from '../../shared/paths.mjs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { acquire, processAlive } from './lock.mjs';
 import {
   blockedRegions,
   configDir,
@@ -106,30 +107,6 @@ function validate(config) {
   )
     throw appError('proxyNoProxyInvalid');
   return config;
-}
-
-function processAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-}
-function acquire(path, message) {
-  try {
-    writeFileSync(path, String(process.pid), { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    let owner;
-    try {
-      owner = Number(readFileSync(path, 'utf8'));
-    } catch {}
-    if (owner && !processAlive(owner)) throw appError('proxyStaleLock', { path });
-    throw message;
-  }
-  return () => unlinkSync(path);
 }
 
 function childProcess(program, args, input) {

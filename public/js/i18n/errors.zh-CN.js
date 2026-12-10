@@ -110,7 +110,7 @@ export default {
   proxySetupRequired: '请先运行代理 setup 迁移或初始化配置',
   proxySingBoxCheckFailed: 'sing-box check 失败，请检查本机安装及代理参数',
   proxySshAliasInvalid: '请输入有效的 SSH 配置别名',
-  proxyStaleLock: '代理锁的进程已退出，请删除设备上的锁文件 {path}。',
+  proxyStaleLock: '代理锁的进程已退出，请更新设备上的连接器后重试。',
   proxyStopBeforePortChange: '请先停止代理控制器再修改固定端口',
   proxySwitchRestoreCheck: '切换失败，已恢复原配置。请检查代理控制器是否在运行。',
   proxySwitchRolledBack: '切换失败，已恢复原出口。{detail}',
