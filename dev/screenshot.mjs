@@ -141,6 +141,14 @@ try {
       await until('document.readyState === "complete"');
       for (const state of states) {
         errors.length = 0;
+        const shortcutDemo = [
+          'selected-device',
+          'selected-agents',
+          'overflow',
+          'device-overflow',
+          'filter-panel',
+          'sidebar-settings',
+        ].includes(state);
         if (state === 'login') {
           await evaluate(
             `fetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})`,
@@ -152,9 +160,14 @@ try {
             `fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'dev'})})`,
           );
           await evaluate(
-            `localStorage.removeItem('everysession.list-by');localStorage.removeItem('everysession.sidebar-width')`,
+            `localStorage.removeItem('everysession.list-by');localStorage.removeItem('everysession.sidebar-width');
+              localStorage.removeItem('everysession.session-filter');
+              localStorage.removeItem('everysession.sidebar-shortcuts');
+              localStorage.setItem('everysession.sidebar-agent-hint', 'true');`,
           );
-          const page = ['overview', 'list', 'new', 'projects', 'antigravity'].includes(state)
+          const overview =
+            shortcutDemo || ['overview', 'list', 'new', 'projects', 'antigravity'].includes(state);
+          const page = overview
             ? '#/'
             : '#/s/demo/codex/' +
               (state === 'running' ? 'running' : state === 'approval' ? 'approval' : 'idle') +
@@ -162,8 +175,7 @@ try {
           await cmd('Page.navigate', { url: base + '/?preview=' + Date.now() + page });
           await delay(150);
           await until('!!document.querySelector(".app-shell")');
-          if (!['overview', 'list', 'new', 'projects', 'antigravity'].includes(state))
-            await until('!!document.querySelector(".turn")');
+          if (!overview) await until('!!document.querySelector(".turn")');
           if (state === 'running') {
             // Live activity starts open; its heading collapses and reopens it.
             const live = `document.querySelector('[data-turn="running-turn-0"] .operations .activity')`;
@@ -347,6 +359,77 @@ try {
           console.log(
             'UI flows passed: persisted draft, model settings, send completion, create navigation, expanded detail retention',
           );
+        }
+        if (shortcutDemo) {
+          await until(`!!document.querySelector('.shortcut-agent[data-shortcut="pi"]')`);
+          if (state === 'selected-device') {
+            await evaluate(
+              `document.querySelector('.shortcut-device[data-shortcut="laptop"]').click()`,
+            );
+            await until(
+              `document.querySelector('.shortcut-device[data-shortcut="laptop"]').getAttribute('aria-pressed')==='true' && !document.querySelector('.shortcut-agent[data-shortcut="claude"]')`,
+            );
+          }
+          if (state === 'selected-agents') {
+            await evaluate(
+              `for (const id of ['codex','pi']) document.querySelector('.shortcut-agent[data-shortcut="'+id+'"]').click()`,
+            );
+            await until(
+              `document.querySelectorAll('.shortcut-agent[aria-pressed="true"]').length===2 && !document.querySelector('.filter-summary')`,
+            );
+          }
+          if (state === 'overflow' || state === 'device-overflow') {
+            await evaluate(`import('${ASSET_BASE}/js/store.js').then(m=>m.setSidebarPreferences({
+              devices:[{id:'studio',pinned:false}],
+              agents:[{id:'pi',pinned:false}],
+              agentDisplay:'labels',
+            }))`);
+            const kind = state === 'overflow' ? 'agents' : 'devices';
+            await until(`!!document.querySelector('.shortcut-${kind} button.shortcut-more')`);
+            await evaluate(
+              `document.querySelector('.shortcut-${kind} button.shortcut-more').click()`,
+            );
+            await until(`!!document.querySelector('#shortcut-overflow-${kind}:popover-open')`);
+          }
+          if (state === 'filter-panel') {
+            await evaluate(`document.querySelector('.filter-trigger').click()`);
+            await until(`!!document.querySelector('#sidebar-filters:popover-open')`);
+            await evaluate(
+              `document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`,
+            );
+            await until(
+              `!document.querySelector('#sidebar-filters:popover-open') && document.activeElement.matches('.filter-trigger')`,
+            );
+            await evaluate(`document.querySelector('.filter-trigger').click()`);
+            await until(`!!document.querySelector('#sidebar-filters:popover-open')`);
+            await evaluate(
+              `document.querySelector('#sidebar-filters input[role="switch"]').click()`,
+            );
+            await until(
+              `document.querySelectorAll('.filter-tag').length===1 && !!document.querySelector('.filter-indicator')`,
+            );
+          }
+          if (state === 'sidebar-settings') {
+            await cmd('Page.navigate', { url: base + '/settings/sidebar' });
+            await until(`document.querySelectorAll('.settings-shortcut-list li').length >= 7`);
+            await evaluate(`(() => {
+              const display = document.querySelector(${aria('sidebarAgentDisplay')});
+              display.value = 'labels';
+              display.dispatchEvent(new Event('change', {bubbles:true}));
+              document.querySelector('.settings-shortcut-list li button:last-child').click();
+            })()`);
+            await until(
+              `JSON.parse(localStorage.getItem('everysession.sidebar-shortcuts'))?.devices.length===3`,
+            );
+            await evaluate(`document.querySelector('.settings-shortcut-list li input').click()`);
+            await until(
+              `JSON.parse(localStorage.getItem('everysession.sidebar-shortcuts'))?.devices[0].pinned===false`,
+            );
+            await cmd('Page.reload');
+            await until(
+              `document.querySelector(${aria('sidebarAgentDisplay')})?.value==='labels' && document.querySelector('.settings-shortcut-list li input')?.checked===false`,
+            );
+          }
         }
         await delay(250);
         await until(

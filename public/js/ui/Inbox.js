@@ -1,3 +1,4 @@
+import { agentName } from '../agents.js';
 import { t } from '../i18n/index.js';
 import { html } from '../../vendor/preact-htm.mjs';
 import { useStore, setFilter, guard, markAllViewed } from '../store.js';
@@ -81,7 +82,7 @@ export function Inbox() {
           >
             <span class=${'status-dot ' + (d.online ? 'online' : '')}></span>
             <strong>${d.name}</strong>
-            <small>${d.online ? d.backends.map((b) => b.name).join(' / ') : t('offline2')}</small>
+            <small>${d.online ? d.backends.map(agentName).join(' / ') : t('offline2')}</small>
           </button>`,
       )}
     </div>

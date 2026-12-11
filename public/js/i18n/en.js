@@ -1,6 +1,19 @@
 export default {
   settingsTitle: 'Settings',
   'settingsSection.general': 'General',
+  'settingsSection.sidebar': 'Sidebar',
+  sidebarSearchPlaceholder: 'Search sessions…',
+  deviceAttentionCount: '{count} need your attention',
+  moreDevices: 'More devices ({count})',
+  moreAgents: 'More agents ({count})',
+  sidebarAgentHint: 'Pick agent icons to filter. Hover or hold for names.',
+  sidebarAppearance: 'Agent shortcuts',
+  sidebarAgentDisplay: 'Display',
+  sidebarIcons: 'Icons',
+  sidebarIconsAndNames: 'Icons and names',
+  sidebarShowInShortcuts: 'Show in shortcuts',
+  sidebarMoveUp: 'Move {name} up',
+  sidebarMoveDown: 'Move {name} down',
   'settingsSection.devices': 'Devices and proxy',
   'settingsSection.models': 'Models',
   'settingsSection.files': 'Files',
@@ -53,7 +66,7 @@ export default {
   'settingsUnsupported.effort': 'This connector does not provide an effort override.',
   'settingsUnsupported.serviceTier': 'This Agent does not expose a speed control here.',
   'settingsUnsupported.compactTokens':
-    'Antigravity ACP does not expose a verified compaction threshold setting.',
+    'This agent does not report a supported compaction threshold.',
   'settingsCompaction.compactWindow':
     'The CLI reserves space for its reply and summary inside this window.',
   'settingsCompaction.compactTokens': 'Applies when starting a new Codex thread.',

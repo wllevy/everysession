@@ -197,6 +197,14 @@ everysession-bridge settings set compactWindow 100000 --device laptop --agent cl
 everysession-bridge settings set compactWindow reset --device laptop --agent claude
 ```
 
+### 侧栏快捷栏
+
+在「设置 → 侧栏」选择要显示的设备和 Agent、上下调序，或切换图标与图标加名称。这些偏好保存在当前浏览器。取消勾选的项仍可从「更多」菜单和漏斗面板访问。未指定顺序时，设备按近期会话活动排序。设备角标显示等待回答或审批的会话数。
+
+### Agent 注册表
+
+新 Agent 只需实现后端适配器，界面会根据连接器 hello 消息中的能力类型（现有的 `backend` 字段）、显示名称和功能标记自动识别。后端 ID 仍按设备配置。[注册表](../public/js/agents.js)可为某类 Agent 补充简称、图标、强调色和界面默认值。未注册的类型会自动使用首字母头像和固定配色。
+
 ## 权限与安全
 
 一个 Hub 口令允许访问所有连接设备的文件和会话，并以连接器用户及后端配置的权限执行代码。登录 Cookie 有效期为 30 天。详见 [安全说明](../SECURITY.md)。

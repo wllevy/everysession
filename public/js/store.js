@@ -4,7 +4,9 @@ import { api } from './api.js';
 import { parseRoute, routeTo, targetKey } from './router.js';
 import { prependHistory, keepAgedTurns } from './timeline.js';
 import { taskState, activeTask } from './task-state.js';
-import { sessionFilter } from './selectors.js';
+import { sessionFilter, selectedAgentKinds } from './selectors.js';
+import { agentOptions } from './agents.js';
+import { readSidebarPreferences, writeSidebarPreferences } from './sidebar-preferences.js';
 export function saved(key, fallback) {
   try {
     return JSON.parse(localStorage.getItem('everysession.' + key)) ?? fallback;
@@ -46,6 +48,7 @@ let state = {
   sidebarWidth: saved('sidebar-width', null),
   theme: saved('theme', 'auto'),
   browserSettings: saved('browser-settings', {}),
+  sidebarPreferences: readSidebarPreferences(globalThis.localStorage),
   uploadMiB: 20,
 };
 export const browserDefaults = { imagePreview: true, confirmStop: true, contextWarning: 80 };
@@ -63,8 +66,19 @@ export function setState(patch) {
 }
 export function setFilter(patch) {
   const filter = { ...state.filter, ...patch };
+  if (patch.device !== undefined && patch.backends === undefined && state.devices.length) {
+    const selected = selectedAgentKinds(
+      state.filter.backends,
+      agentOptions(state.devices, state.filter.device),
+    );
+    filter.backends = selectedAgentKinds(selected, agentOptions(state.devices, patch.device));
+  }
   persist('session-filter', filter);
   setState({ filter });
+}
+export function setSidebarPreferences(value) {
+  const next = typeof value === 'function' ? value(state.sidebarPreferences) : value;
+  setState({ sidebarPreferences: writeSidebarPreferences(globalThis.localStorage, next) });
 }
 // Groups that start folded (old projects) remember being opened instead.
 export function toggleGroup(group, open) {

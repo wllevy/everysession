@@ -1,4 +1,12 @@
-export const settingSections = ['general', 'devices', 'models', 'files', 'security', 'about'];
+export const settingSections = [
+  'general',
+  'sidebar',
+  'devices',
+  'models',
+  'files',
+  'security',
+  'about',
+];
 export const settingsUrl = (section, device) =>
   '/settings' + (section ? '/' + section : '') + (device ? '/' + encodeURIComponent(device) : '');
 

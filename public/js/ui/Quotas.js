@@ -5,7 +5,8 @@ import { date } from '../format.js';
 import { Icon } from '../icons.js';
 import { paceLabel, quotaPace, timeLeft } from '../quota-pace.js';
 
-const names = { codex: 'OpenAI Codex', antigravity: 'Google Antigravity', claude: 'Claude Code' };
+import { agentName, agentSupports } from '../agents.js';
+import { AgentIcon } from './AgentIcon.js';
 const formatNumber = {
   format: (n) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(n),
 };
@@ -96,12 +97,13 @@ function QuotaWindow({ window, now }) {
 
 function QuotaProvider({ provider, loading, now }) {
   const { id, data, updatedAt, error, source } = provider;
+  const scoped = agentSupports(provider, 'quotaPerDevice');
   return html`<section class="quota-provider">
     <div class="quota-line">
-      <h3>${names[id]}</h3>
+      <h3 class="quota-agent"><${AgentIcon} agent=${provider} />${agentName(provider)}</h3>
       ${data?.plan && html`<span class="quota-plan">${data.plan}</span>`}
     </div>
-    ${id === 'claude' && source && html`<p class="sub">${t('quotaSource')} ${source}</p>`}
+    ${scoped && source && html`<p class="sub">${t('quotaSource')} ${source}</p>`}
     ${data?.groups.map(
       (group) =>
         html`<div class="quota-group" key=${group.id}>
@@ -120,12 +122,12 @@ function QuotaProvider({ provider, loading, now }) {
     html`<p class="sub">
       ${messageText(data?.note) || (loading ? t('loadingQuota') : t('noQuotaToDisplay'))}
     </p>`}
-    ${id === 'antigravity' &&
+    ${agentSupports(provider, 'groupedQuota') &&
     data?.groups.length > 0 &&
     html`<p class="sub">${t('groupQuotaHint')}</p>`}
     ${updatedAt &&
     html`<p class="sub">
-      ${id === 'claude' && !data?.observedAt ? t('signInStatusCheckedAt') : t('checkedAt')}
+      ${scoped && !data?.observedAt ? t('signInStatusCheckedAt') : t('checkedAt')}
       ${date(data?.observedAt || updatedAt)}
     </p>`}
     ${error &&

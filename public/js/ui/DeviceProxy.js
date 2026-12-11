@@ -1,3 +1,4 @@
+import { agentName } from '../agents.js';
 import { t } from '../i18n/index.js';
 import { html, useEffect, useState } from '../../vendor/preact-htm.mjs';
 import { api } from '../api.js';
@@ -60,7 +61,15 @@ export function ProxyDevice({ device }) {
       }
       if (action === 'test') {
         const text = data.results
-          .map((row) => row.backend + ' · ' + row.region + ' · ' + row.ms + ' ms')
+          .map(
+            (row) =>
+              agentName(device.backends?.find((item) => item.id === row.backend) || row.backend) +
+              ' · ' +
+              row.region +
+              ' · ' +
+              row.ms +
+              ' ms',
+          )
           .join(' / ');
         setMessage({ text });
       } else {
@@ -166,7 +175,7 @@ export function ProxyDevice({ device }) {
           ${Object.keys(status.bindings).map(
             (id) =>
               html`<option key=${id} value=${id}>
-                ${device.backends?.find((item) => item.id === id)?.name || id}
+                ${agentName(device.backends?.find((item) => item.id === id) || id)}
               </option>`,
           )}
         </select>

@@ -2,6 +2,11 @@ export const demoLanguage = process.env.EVERYSESSION_DEMO_LANG === 'zh-CN' ? 'zh
 
 const en = {
   devices: { demo: 'Dev machine', laptop: 'Laptop', studio: 'Studio' },
+  pi: {
+    title: 'Check the empty catalog',
+    prompt: 'What happens when the catalog has no products?',
+    answer: 'The empty state links to Add product. The page also keeps the search box available.',
+  },
   codex: {
     titles: {
       demo: [
@@ -141,6 +146,11 @@ const en = {
 
 const zh = {
   devices: { demo: '开发机', laptop: '笔记本', studio: '工作站' },
+  pi: {
+    title: '检查商品列表的空状态',
+    prompt: '商品列表里没有商品时，页面会显示什么？',
+    answer: '空列表会显示「添加商品」入口，搜索框也会保留。',
+  },
   codex: {
     titles: {
       demo: [

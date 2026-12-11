@@ -1,3 +1,5 @@
+import { agentKind, agentName, agentOptions } from '../agents.js';
+import { selectedAgentKinds } from '../selectors.js';
 import { Permission } from './Permission.js';
 import { t } from '../i18n/index.js';
 import { html, useState } from '../../vendor/preact-htm.mjs';
@@ -19,9 +21,7 @@ export function NewSession() {
   const [device, setDevice] = useState(
       current.device || s.filter.device || s.devices.find((d) => d.online)?.id || s.devices[0]?.id,
     ),
-    [backend, setBackend] = useState(
-      current.backend || (s.filter.backends.length === 1 && s.filter.backends[0]) || 'codex',
-    ),
+    [backend, setBackend] = useState(current.backend || ''),
     [mode, setMode] = useState(
       current.session && (s.newSession?.mode === 'same' || s.newSession?.restore)
         ? 'same'
@@ -32,7 +32,12 @@ export function NewSession() {
     [busy, setBusy] = useState(false),
     [permission, setPermission] = useState(null);
   const backends = s.devices.find((d) => d.id === device)?.backends || [];
-  const selected = backends.find((b) => b.id === backend) || backends[0],
+  const picked = selectedAgentKinds(s.filter.backends, agentOptions(s.devices, device));
+  const selected =
+      backends.find((b) => b.id === backend) ||
+      (picked.length === 1 && backends.find((b) => agentKind(b) === picked[0])) ||
+      backends.find((b) => b.create) ||
+      backends[0],
     restoring = !!s.newSession?.restore;
   const chosen = permission?.device === device && permission?.id === selected?.id;
   const execution = chosen ? permission.mode : selected?.executionMode;
@@ -102,6 +107,7 @@ export function NewSession() {
               disabled=${restoring}
               onChange=${(e) => {
                 setDevice(e.target.value);
+                setBackend('');
                 setMode('other');
                 setCwd('');
               }}
@@ -117,7 +123,7 @@ export function NewSession() {
               disabled=${restoring}
               onChange=${(e) => setBackend(e.target.value)}
             >
-              ${backends.map((b) => html`<option value=${b.id}>${b.name}</option>`)}
+              ${backends.map((b) => html`<option value=${b.id}>${agentName(b)}</option>`)}
             </select></label
           >
         </div>

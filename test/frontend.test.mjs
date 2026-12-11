@@ -16,13 +16,24 @@ import {
   releaseIn,
 } from '../public/js/format.js';
 import { UI_RELEASE } from '../public/js/release.js';
+import { agentDetails, agentOptions, agentSupports } from '../public/js/agents.js';
+import {
+  orderShortcuts,
+  readSidebarPreferences,
+  shortcutOverflow,
+  sidebarDefaults,
+  sidebarPreferenceKey,
+  writeSidebarPreferences,
+} from '../public/js/sidebar-preferences.js';
 import { sessionState, stateOf, answerableQuestion } from '../public/js/session-state.js';
 import {
-  clearSessionFilters,
+  clearPanelFilters,
+  deviceActivity,
   filterRows,
   navigationOrder,
   sessionFilter,
   sessionFilterTags,
+  selectedAgentKinds,
 } from '../public/js/selectors.js';
 import { permissionDisplay } from '../public/js/ui/Permission.js';
 import { taskState } from '../public/js/task-state.js';
@@ -65,22 +76,155 @@ test('sidebar filters migrate a saved single Agent and combine several Agents wi
     filterRows(rows, archived).map((row) => row.id),
     ['h'],
   );
-  const tags = sessionFilterTags(
-    archived,
-    [{ id: 'studio', name: 'Studio' }],
-    [{ id: 'claude', name: 'Claude Code' }],
-  );
+  assert.deepEqual(sessionFilterTags(filter), []);
+  const tags = sessionFilterTags(archived);
   assert.deepEqual(
-    tags.map((tag) => tag.label ?? tag.labelKey),
-    ['Studio', 'Claude Code', 'codex', 'archivedSessions'],
+    tags.map((tag) => tag.labelKey),
+    ['archivedSessions'],
   );
-  assert.deepEqual(tags[1].clear, { backends: ['codex'] });
-  assert.deepEqual(sessionFilter({ ...archived, ...clearSessionFilters }), {
-    device: '',
-    backends: [],
+  assert.deepEqual(tags[0].clear, { archived: false });
+  assert.deepEqual(sessionFilter({ ...archived, ...clearPanelFilters }), {
+    device: 'studio',
+    backends: ['claude', 'codex'],
     archived: false,
     query: 'import',
   });
+});
+
+test('agent discovery uses reported kinds and names, including unknown kinds', () => {
+  const devices = [
+    {
+      id: 'one',
+      backends: [
+        { id: 'work', backend: 'codex' },
+        { id: 'first-pi', kind: 'pi', name: 'Pi' },
+      ],
+    },
+    {
+      id: 'two',
+      backends: [
+        { id: 'second-pi', backend: 'pi', name: 'Pi' },
+        { id: 'review', backend: 'claude' },
+      ],
+    },
+  ];
+  assert.equal(agentDetails('claude').icon, 'claude.svg');
+  assert.equal(
+    agentDetails({ id: 'work', backend: 'codex', name: 'Code review' }).name,
+    'Code review',
+  );
+  assert.equal(agentDetails('pi').short, 'P');
+  assert.equal(agentDetails('pi').hue, agentDetails({ id: 'custom', kind: 'pi', name: 'Pi' }).hue);
+  assert.equal(agentDetails('toString').name, 'toString');
+  assert.equal(
+    agentSupports({ kind: 'codex', preserveExecution: false }, 'preserveExecution'),
+    false,
+  );
+  const choices = agentOptions(devices);
+  assert.deepEqual(
+    choices.map(({ kind }) => kind),
+    ['codex', 'claude', 'pi'],
+  );
+  assert.deepEqual(choices[2].ids, ['first-pi', 'second-pi']);
+  assert.deepEqual(
+    agentOptions(devices, 'one').map(({ kind }) => kind),
+    ['codex', 'pi'],
+  );
+  assert.deepEqual(selectedAgentKinds(['first-pi'], choices), ['pi']);
+  const rows = [
+    { id: 'p1', device: 'one', backend: 'first-pi' },
+    { id: 'p2', device: 'two', backend: 'second-pi' },
+    { id: 'c', device: 'two', backend: 'review' },
+  ];
+  assert.deepEqual(
+    filterRows(rows, sessionFilter({ backends: ['pi'] }), devices).map((r) => r.id),
+    ['p1', 'p2'],
+  );
+  assert.deepEqual(
+    filterRows(rows, sessionFilter({ device: 'two', backends: ['codex'] }), devices).map(
+      (r) => r.id,
+    ),
+    ['p2', 'c'],
+  );
+});
+
+test('device shortcuts count only sessions needing input or approval and use recent activity', () => {
+  const devices = [
+    { id: 'online', online: true, lastSeen: 500 },
+    { id: 'recent', online: false },
+    { id: 'empty', lastSeen: 200 },
+  ];
+  const rows = [
+    { device: 'online', state: 'running', updatedAt: 1796908800 },
+    { device: 'online', state: 'input', updatedAt: 1796908700 },
+    { device: 'online', state: 'approval', archived: true, updatedAt: 10 },
+    {
+      device: 'recent',
+      status: { type: 'active', activeFlags: ['waitingOnApproval'] },
+      updatedAt: 1796908900000,
+    },
+    { device: 'recent', state: 'input', updatedAt: 240 },
+  ];
+  assert.deepEqual(
+    deviceActivity(devices, rows).map((d) => [d.id, d.attentionCount]),
+    [
+      ['recent', 2],
+      ['online', 1],
+      ['empty', 0],
+    ],
+  );
+});
+
+test('shortcut preferences round-trip, retain hidden items, and reset to browser defaults', () => {
+  const values = new Map();
+  const storage = { getItem: (k) => values.get(k), setItem: (k, v) => values.set(k, v) };
+  assert.deepEqual(readSidebarPreferences(storage), sidebarDefaults);
+  const input = {
+    agents: [
+      { id: 'pi', pinned: false },
+      { id: 'codex', pinned: true },
+    ],
+    devices: [{ id: 'laptop', pinned: true }],
+    agentDisplay: 'labels',
+  };
+  assert.deepEqual(writeSidebarPreferences(storage, input), input);
+  assert.deepEqual(readSidebarPreferences(storage), input);
+  assert.deepEqual(
+    orderShortcuts([{ kind: 'codex' }, { kind: 'pi' }, { kind: 'new' }], input.agents, 'kind'),
+    [
+      { kind: 'pi', pinned: false },
+      { kind: 'codex', pinned: true },
+      { kind: 'new', pinned: true },
+    ],
+  );
+  assert.deepEqual(
+    orderShortcuts(
+      [{ id: 'recent' }, { id: 'second' }, { id: 'older' }],
+      [{ id: 'second', pinned: false, ordered: false }],
+    ).map(({ id, pinned }) => [id, pinned]),
+    [
+      ['recent', true],
+      ['second', false],
+      ['older', true],
+    ],
+  );
+  values.set(sidebarPreferenceKey, 'invalid');
+  assert.deepEqual(readSidebarPreferences(storage), sidebarDefaults);
+  writeSidebarPreferences(storage, sidebarDefaults);
+  assert.deepEqual(readSidebarPreferences(storage), sidebarDefaults);
+});
+
+test('overflow lists unpinned and clipped shortcuts and follows horizontal scroll', () => {
+  const widths = [
+    { id: 'a', start: 0, end: 32 },
+    { id: 'b', start: 35, end: 67 },
+    { id: 'c', start: 70, end: 102 },
+  ];
+  const row = { widths, space: 120, menuWidth: 40, unpinned: [], scrollLeft: 0 };
+  assert.deepEqual(shortcutOverflow(row), []);
+  assert.deepEqual(shortcutOverflow({ ...row, unpinned: ['d'] }), ['c', 'd']);
+  assert.deepEqual(shortcutOverflow({ ...row, space: 100 }), ['b', 'c']);
+  assert.deepEqual(shortcutOverflow({ ...row, space: 100, scrollLeft: 42 }), ['a', 'b']);
 });
 
 test('the permission chip distinguishes inherited known modes and existing native policies', () => {

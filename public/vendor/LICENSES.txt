@@ -285,3 +285,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+Simple Icons: Claude and Google glyphs in public/icons/
+Upstream revision: 218d8bebc0e87bba0dd5a998efca87d0bff05379
+https://github.com/simple-icons/simple-icons/tree/218d8bebc0e87bba0dd5a998efca87d0bff05379/icons
+License: CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+The glyphs are rendered in a single color. Trademarks belong to their respective owners.

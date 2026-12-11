@@ -1,8 +1,10 @@
 import { groupSessions } from './format.js';
 import { taskState, activeTask } from './task-state.js';
 import { targetKey } from './router.js';
+import { agentKind, agentOptions } from './agents.js';
+import { needsYou, stateOf } from './session-state.js';
 
-export const clearSessionFilters = { device: '', backends: [], archived: false };
+export const clearPanelFilters = { archived: false };
 
 export function sessionFilter(saved = {}) {
   const {
@@ -15,39 +17,62 @@ export function sessionFilter(saved = {}) {
   return { device, backends, archived, query };
 }
 
-export function sessionFilterTags(filter, devices, backends) {
-  const tags = [];
-  if (filter.device)
-    tags.push({
-      key: 'device',
-      label: devices.find((device) => device.id === filter.device)?.name || filter.device,
-      clear: { device: '' },
-    });
-  for (const id of filter.backends)
-    tags.push({
-      key: 'backend-' + id,
-      label: backends.find((backend) => backend.id === id)?.name || id,
-      clear: { backends: filter.backends.filter((backend) => backend !== id) },
-    });
-  if (filter.archived)
-    tags.push({ key: 'archived', labelKey: 'archivedSessions', clear: { archived: false } });
-  return tags;
+export function sessionFilterTags(filter) {
+  return filter.archived
+    ? [{ key: 'archived', labelKey: 'archivedSessions', clear: clearPanelFilters }]
+    : [];
+}
+
+// Browser preferences saved by the old sidebar contain individual backend IDs.
+export function selectedAgentKinds(backends, options) {
+  const kinds = new Set(options.map((agent) => agent.kind));
+  return options
+    .filter(
+      (agent) =>
+        backends.includes(agent.kind) ||
+        agent.ids.some((id) => !kinds.has(id) && backends.includes(id)),
+    )
+    .map((agent) => agent.kind);
+}
+
+export function deviceActivity(devices, rows) {
+  const activity = new Map(
+    devices.map((d) => [d.id, { ...d, attentionCount: 0, lastActivity: 0 }]),
+  );
+  for (const row of rows) {
+    const device = activity.get(row.device);
+    if (!device) continue;
+    const updated = row.updatedAt || 0;
+    device.lastActivity = Math.max(device.lastActivity, updated < 1e12 ? updated * 1000 : updated);
+    if (!row.archived && needsYou(stateOf(row))) device.attentionCount++;
+  }
+  return [...activity.values()].sort(
+    (a, b) =>
+      b.lastActivity - a.lastActivity ||
+      (!a.lastActivity ? (b.lastSeen || 0) - (a.lastSeen || 0) : 0),
+  );
 }
 
 // Derived views shared by the sidebar, overview and keyboard navigation, so the
 // order a user sees is the order Alt+↑/↓ follows.
-export function filterRows(rows, filter) {
+export function filterRows(rows, filter, devices = []) {
   const query = filter.query.trim().toLowerCase();
+  const byDevice = new Map(
+    devices.map((d) => [d.id, new Map(d.backends.map((b) => [b.id, agentKind(b)]))]),
+  );
+  const selected = selectedAgentKinds(filter.backends || [], agentOptions(devices, filter.device));
+  // Until discovery completes, the index can still be used with saved IDs.
+  const kinds = selected.length || devices.length ? selected : filter.backends || [];
   return rows.filter(
     (r) =>
       !!r.archived === !!filter.archived &&
       (!filter.device || r.device === filter.device) &&
-      (!filter.backends?.length || filter.backends.includes(r.backend)) &&
+      (!kinds.length || kinds.includes(byDevice.get(r.device)?.get(r.backend) || r.backend)) &&
       (!query || [r.title, r.preview, r.cwd, r.id].some((v) => v?.toLowerCase().includes(query))),
   );
 }
 export const sessionGroups = (s) =>
-  groupSessions(filterRows(s.rows, s.filter), s.pins, s.tasks, s.listBy);
+  groupSessions(filterRows(s.rows, s.filter, s.devices), s.pins, s.tasks, s.listBy);
 // Searching expands every group so matches are never hidden.
 export const isCollapsed = (s, g) =>
   !s.filter.query.trim() &&
@@ -72,8 +97,3 @@ export const pendingTasks = (tasks, target) =>
   sessionTasks(tasks, target).filter(
     (t) => activeTask(t) && !['started', 'sending'].includes(taskState(t).code),
   );
-export function backendOptions(devices) {
-  const seen = new Map();
-  for (const d of devices) for (const b of d.backends) if (!seen.has(b.id)) seen.set(b.id, b.name);
-  return [...seen].map(([id, name]) => ({ id, name: name || id }));
-}

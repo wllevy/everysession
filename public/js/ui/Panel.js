@@ -1,3 +1,4 @@
+import { agentDetails, agentName, agentSupports } from '../agents.js';
 import { errorText, t } from '../i18n/index.js';
 import { html, useState, useEffect, useMemo, useRef } from '../../vendor/preact-htm.mjs';
 import { api, download } from '../api.js';
@@ -63,9 +64,10 @@ function Files({ target, view }) {
 // Model, effort and speed apply as soon as they change; each change is one action.
 function Settings({ target, thread, capability }) {
   const warning = useStore((s) => browserPreference(s, 'contextWarning'));
-  const claude = capability?.backend === 'claude' || target.backend === 'claude';
+  const agent = capability || target.backend;
+  const automaticEffort = agentSupports(agent, 'automaticEffort');
   const [models, setModels] = useState([]),
-    [value, setValue] = useState({ model: '', effort: claude ? 'default' : '', tier: '' }),
+    [value, setValue] = useState({ model: '', effort: automaticEffort ? 'default' : '', tier: '' }),
     [error, setError] = useState(''),
     [status, setStatus] = useState('');
   const editing = useRef(false);
@@ -81,7 +83,7 @@ function Settings({ target, thread, capability }) {
   }, [targetKey(target)]);
   useEffect(() => {
     if (editing.current) return;
-    const selected = settingsSelection(thread, models, claude ? 'claude' : 'codex');
+    const selected = settingsSelection(thread, models, agent);
     setValue({
       ...selected,
       tier: thread?.serviceTier === 'fast' ? 'priority' : thread?.serviceTier || '',
@@ -92,12 +94,12 @@ function Settings({ target, thread, capability }) {
     thread?.reasoningEffort,
     thread?.reasoningEffortSource,
     thread?.serviceTier,
-    claude,
+    agent,
   ]);
   const chosen = models.find((m) => m.model === value.model),
     efforts = chosen?.supportedReasoningEfforts || [],
     tiers = serviceTiers(chosen),
-    speed = !claude && capability?.serviceTier;
+    speed = capability?.serviceTier;
   // Keep effort and speed valid for the selected model.
   function normalize(next) {
     const model = models.find((m) => m.model === next.model);
@@ -108,11 +110,11 @@ function Settings({ target, thread, capability }) {
     return {
       ...next,
       effort:
-        claude && next.effort === 'default'
+        automaticEffort && next.effort === 'default'
           ? 'default'
           : supported
             ? next.effort
-            : claude
+            : automaticEffort
               ? 'default'
               : model.defaultReasoningEffort || '',
       tier: next.tier && serviceTiers(model).some((t) => t.id === next.tier) ? next.tier : '',
@@ -166,7 +168,8 @@ function Settings({ target, thread, capability }) {
         disabled=${busy || !chosen}
         onChange=${(e) => apply({ effort: e.target.value })}
       >
-        ${claude && html`<option value="default">${t('defaultAutomaticOrInherited')}</option>`}
+        ${automaticEffort &&
+        html`<option value="default">${t('defaultAutomaticOrInherited')}</option>`}
         ${efforts.map(
           (e) => html`<option value=${e.reasoningEffort}>${e.reasoningEffort}</option>`,
         )}
@@ -188,10 +191,10 @@ function Settings({ target, thread, capability }) {
       ${(status && t(status)) ||
       (speed && thread?.serviceTierSource === 'default' ? t('usingTheDeviceSDefaultSpeed') : '')}
     </p>
-    ${claude &&
+    ${automaticEffort &&
     html`<p class="sub">
       ${t('effectiveEffort', {
-        effort: effortLabel(thread, 'claude'),
+        effort: effortLabel(thread, agent),
       })}${thread?.reasoningEffortSource
         ? ' · ' +
           ({
@@ -219,12 +222,12 @@ function Settings({ target, thread, capability }) {
     </button>`}
   </div>`;
 }
-function Info({ target, thread, row }) {
+function Info({ target, thread, row, capability }) {
   const state = stateOf(thread || row || {});
   return html`<dl class="panel-section info-panel">
     ${[
       [t('sessionId'), target.session],
-      [t('deviceAgent'), target.device + ' / ' + target.backend],
+      [t('deviceAgent'), target.device + ' / ' + agentName(capability || target.backend)],
       [t('workingDirectory'), thread?.cwd || row?.cwd],
       [t('lastUpdated'), date(thread?.updatedAt || row?.updatedAt)],
       [t('status'), stateLabel(state) || t('idle')],
@@ -282,7 +285,13 @@ export function Panel() {
             ? html`<${TaskList} target=${target} all />`
             : target.panel === 'settings'
               ? view.live?.thread?.readOnly
-                ? html`<p class="sub">${errorText({ code: 'codexDesktopReadOnly' })}</p>`
+                ? html`<p class="sub">
+                    ${errorText({
+                      code:
+                        agentDetails(s.capability || target.backend).readOnlyCode ||
+                        'sessionReadOnly',
+                    })}
+                  </p>`
                 : html`<${Settings}
                     key=${targetKey(target)}
                     target=${target}
@@ -291,7 +300,12 @@ export function Panel() {
                   />`
               : target.panel === 'quota'
                 ? html`<${Quotas} key=${target.device} device=${target.device} />`
-                : html`<${Info} target=${target} thread=${view.live?.thread} row=${s.row} />`}
+                : html`<${Info}
+                    target=${target}
+                    thread=${view.live?.thread}
+                    row=${s.row}
+                    capability=${s.capability}
+                  />`}
       </div>
     </aside>`;
 }

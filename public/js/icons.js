@@ -21,6 +21,8 @@ const paths = {
   stop: 'M6 6h12v12H6Z',
   chevron: 'm9 18 6-6-6-6',
   down: 'm6 9 6 6 6-6',
+  up: 'm6 15 6-6 6 6',
+  sidebar: 'M3 4h18v16H3ZM9 4v16',
   monitor: 'M2 3h20v14H2ZM8 21h8M12 17v4',
   logout: 'M9 21H5V3h4M16 17l5-5-5-5M9 12h12',
   download: 'M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4',

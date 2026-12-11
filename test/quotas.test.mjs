@@ -128,6 +128,31 @@ test('Claude reads the session device subscription without changing the other qu
   assert.equal(quotas.current('server').providers.find((x) => x.id === 'claude').data, undefined);
 });
 
+test('quota discovery includes an unregistered kind with a reported quota method', async () => {
+  const backends = [
+    { id: 'personal-pi', backend: 'pi', name: 'Pi', methods: ['quota'] },
+    { id: 'another', backend: 'another', methods: ['index'] },
+  ];
+  const calls = [];
+  const devices = {
+    peers: new Map([['laptop', { info: { backends } }]]),
+    status: () => [{ id: 'laptop', backends }],
+    async rpc(...args) {
+      calls.push(args);
+      return { groups: [] };
+    },
+  };
+  const quotas = createQuotas(devices, { devices: { laptop: { name: 'Laptop' } } });
+  const { providers } = await quotas.refresh(false, 'laptop');
+  assert.deepEqual(calls, [['laptop', 'personal-pi', 'quota']]);
+  assert.deepEqual(
+    providers.map(({ id, name }) => [id, name]),
+    [['pi', 'Pi']],
+  );
+  devices.peers.delete('laptop');
+  assert.deepEqual(quotas.current('laptop').providers[0].data, { groups: [] });
+});
+
 test('Claude subscription reports actual windows and drops readings after reset', () => {
   const now = 1796234400000;
   const auth = {

@@ -1,3 +1,4 @@
+import { agentSupports } from '../agents.js';
 import { html } from '../../vendor/preact-htm.mjs';
 import { t } from '../i18n/index.js';
 import { Icon } from '../icons.js';
@@ -16,7 +17,9 @@ export function permissionDisplay(backend, selected, inheritedMode) {
     text: t('permissionInherited', {
       mode: t(
         labels[mode]?.[0] ||
-          (backend === 'codex' ? 'permissionCodexPolicy' : 'permissionAgentPolicy'),
+          (agentSupports(backend, 'preserveExecution')
+            ? 'permissionCodexPolicy'
+            : 'permissionAgentPolicy'),
       ),
     }),
   };
@@ -33,7 +36,7 @@ export function Permission({
   disabled,
 }) {
   if (!capability?.executionOptions?.length) return null;
-  const shown = permissionDisplay(capability.backend, running ? activeValue : value, inheritedMode);
+  const shown = permissionDisplay(capability, running ? activeValue : value, inheritedMode);
   return html`<details
     class="permission-choice"
     onToggle=${({ currentTarget }) => {
@@ -91,7 +94,7 @@ export function Permission({
             <strong>${t(labels[mode][0])}</strong>
             <small>
               ${t(
-                mode === 'auto-edit' && capability.backend === 'codex'
+                mode === 'auto-edit' && agentSupports(capability, 'preserveExecution')
                   ? 'permissionCodexAutoEditDetail'
                   : labels[mode][1],
               )}

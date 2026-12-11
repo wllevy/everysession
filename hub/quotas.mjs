@@ -1,5 +1,5 @@
 import { appError, errorPayload } from '../shared/errors.mjs';
-const providers = ['codex', 'antigravity', 'claude'];
+import { agentKind, agentName, agentSupports } from '../public/js/agents.js';
 const maxAge = 5 * 60_000;
 const retryAfter = 30_000;
 
@@ -8,14 +8,29 @@ export function createQuotas(devices, config) {
   const deviceName = config.devices[source]?.name;
   const entries = new Map();
   function scope(device) {
-    const claudeSource =
+    const selected =
       typeof device === 'string' && Object.hasOwn(config.devices, device) ? device : source;
-    return providers.flatMap((id) => {
-      const from = id === 'claude' ? claudeSource : source;
-      if (!from || !Object.hasOwn(config.devices, from)) return [];
-      const key = JSON.stringify([id, from]);
+    const saved = devices.status?.() || [];
+    const available = (from) =>
+      (
+        devices.peers.get(from)?.info.backends ||
+        saved.find((d) => d.id === from)?.backends ||
+        []
+      ).filter((b) => b.methods?.includes('quota'));
+    const options = new Map();
+    for (const backend of available(source)) {
+      const id = agentKind(backend);
+      if (!agentSupports(backend, 'quotaPerDevice') && !options.has(id))
+        options.set(id, { id, from: source, backend });
+    }
+    for (const backend of available(selected)) {
+      const id = agentKind(backend);
+      if (!options.has(id)) options.set(id, { id, from: selected, backend });
+    }
+    return [...options.values()].map((target) => {
+      const key = JSON.stringify([target.from, target.backend.id]);
       if (!entries.has(key)) entries.set(key, {});
-      return [{ id, from, entry: entries.get(key) }];
+      return { ...target, entry: entries.get(key) };
     });
   }
   const fresh = (entry) => {
@@ -23,17 +38,13 @@ export function createQuotas(devices, config) {
     return Date.now() - checkedAt < (error ? retryAfter : maxAge);
   };
 
-  function refresh({ id, from, entry }, force) {
+  function refresh({ from, backend, entry }, force) {
     if (entry.pending) return entry.pending;
     if (!force && fresh(entry)) return;
     entry.pending = (async () => {
       try {
         const info = devices.peers.get(from)?.info;
         if (!info) throw appError('quotaDeviceOffline');
-        const backend = info.backends.find(
-          (item) => item.backend === id && item.methods?.includes('quota'),
-        );
-        if (!backend) throw appError('quotaSubscriptionUnsupported');
         entry.data = await devices.rpc(from, backend.id, 'quota');
         entry.updatedAt = Date.now();
         entry.error = null;
@@ -50,10 +61,11 @@ export function createQuotas(devices, config) {
     return {
       source: deviceName || null,
       needsRefresh: visible.some(({ entry }) => !fresh(entry)),
-      providers: visible.map(({ id, from, entry }) => {
+      providers: visible.map(({ id, from, backend, entry }) => {
         const { data, updatedAt, error } = entry;
         return {
           id,
+          name: agentName(backend),
           source: config.devices[from].name,
           data,
           updatedAt,

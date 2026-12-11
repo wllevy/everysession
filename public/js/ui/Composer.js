@@ -1,3 +1,4 @@
+import { agentSupports } from '../agents.js';
 import { Permission } from './Permission.js';
 import { t } from '../i18n/index.js';
 import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.mjs';
@@ -124,7 +125,11 @@ export function Composer({ target, thread, online, running, nativeInput, pending
         ? t('addToTheCurrentTurn')
         : t('queueAMessageForTheNextTurn')
       : t('continueThisSession');
-  const model = [thread?.model, effortLabel(thread, target.backend), speedLabel(thread)]
+  const model = [
+    thread?.model,
+    effortLabel(thread, capability || target.backend),
+    speedLabel(thread),
+  ]
     .filter(Boolean)
     .join(' · ');
   const context = contextUsage(thread, warning);
@@ -197,7 +202,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
             capability=${capability}
             value=${thread?.execution}
             activeValue=${thread?.runningExecution}
-            inheritedMode=${capability?.backend !== 'codex' &&
+            inheritedMode=${!agentSupports(capability, 'preserveExecution') &&
             thread?.managed &&
             !thread.openInTerminal
               ? capability?.executionMode

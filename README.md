@@ -21,6 +21,7 @@ It does not replace the agents, and your agent logins and API keys stay on each 
 
 ## What you get
 
+- Switch devices and agents directly from the sidebar. Reorder shortcuts and choose icons or names in **Settings → Sidebar**.
 - Choose per-session permissions, and archive or delete sessions individually or from a selection.
 - Set defaults for devices and agents, manage proxy routes, and change browser preferences from [Settings](docs/setup.md#global-settings).
 - **One inbox for all devices.** Sessions from every machine, grouped by time or project. Approvals, questions and running turns sit at the top.
@@ -78,6 +79,8 @@ I run agents on a laptop, a desktop and a home server, and kept losing track of 
 - [Device proxy](docs/proxy.md): per-agent exits, credentials, migration and the Codex daemon environment
 - [Security](SECURITY.md): threat model, credential storage and what to rotate
 
+New agents only need a backend adapter. The UI discovers them automatically. See the [Agent registry](docs/setup.md#agent-registry).
+
 ## Contributing
 
 Issues and pull requests are welcome. Small, focused fixes are the easiest to merge. Please open an issue to discuss larger features first. Run `npm ci && npm test` before sending a change. The tests use fixtures and need no agent logins. `npm run dev` gives you the demo for UI work.
@@ -85,5 +88,7 @@ Issues and pull requests are welcome. Small, focused fixes are the easiest to me
 ## License
 
 [Apache License 2.0](LICENSE). Bundled frontend libraries keep their own [licenses](public/vendor/LICENSES.txt).
+
+The Claude and Google sidebar glyphs come from [Simple Icons](https://simpleicons.org/) under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Codex uses a project-drawn letter mark. All trademarks belong to their respective owners.
 
 EverySession is an independent project and is not affiliated with OpenAI, Anthropic or Google. Codex, Claude Code and Antigravity are trademarks of their respective owners.

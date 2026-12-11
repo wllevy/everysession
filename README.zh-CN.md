@@ -18,6 +18,7 @@ EverySession 是自托管的网页工作台，面向你机器上已有的编码 
 
 ## 能做什么
 
+- 在侧栏一键切换设备或 Agent。到「设置 → 侧栏」可以重排快捷项，选择只显示图标或同时显示名称。
 - 按会话选择权限档位，也可以单独或批量归档和删除会话。
 - 在[设置](docs/setup.zh-CN.md#全局设置)中管理设备代理、设备和 Agent 的默认值，以及当前浏览器的偏好。
 - **所有设备一个收件箱。** 各台机器的会话按时间或项目归类，待审批、待回答和运行中的排在最前。
@@ -75,6 +76,8 @@ npm run dev
 - [设备代理](docs/proxy.zh-CN.md)：按 Agent 绑定出口、凭据、迁移和 Codex 守护进程的代理环境
 - [安全说明](SECURITY.md)：威胁模型、凭据存放和需要轮换的内容
 
+新 Agent 只需实现后端适配器，界面会自动识别。见 [Agent 注册表](docs/setup.zh-CN.md#agent-注册表)。
+
 ## 参与贡献
 
 欢迎提 Issue 和 PR。小而聚焦的修复最容易合并，较大的功能请先开 Issue 讨论。提交前运行 `npm ci && npm test`，测试只用夹具，不需要任何 Agent 登录。做界面时可以用 `npm run dev` 起 Demo。
@@ -82,5 +85,7 @@ npm run dev
 ## 许可证
 
 [Apache License 2.0](LICENSE)。前端自带的第三方库保留各自的[许可证](public/vendor/LICENSES.txt)。
+
+Claude 和 Google 的侧栏图标来自 [Simple Icons](https://simpleicons.org/)，采用 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 授权。Codex 使用项目绘制的字母图标。商标归各自所有者。
 
 EverySession 是独立项目，与 OpenAI、Anthropic、Google 无关。Codex、Claude Code 和 Antigravity 是其各自所有者的商标。

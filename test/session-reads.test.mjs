@@ -9,6 +9,7 @@ import { cacheModels } from '../backends/transport.mjs';
 import { findBelow } from '../backends/base.mjs';
 import { parseRoute, targetKey } from '../public/js/router.js';
 import { sessionFilter } from '../public/js/selectors.js';
+import { readSidebarPreferences } from '../public/js/sidebar-preferences.js';
 import { prependHistory, keepAgedTurns } from '../public/js/timeline.js';
 
 test('slow live and history reads show saved conversations, share one RPC, and push fresh results', async () => {
@@ -70,6 +71,7 @@ test('fresh read events replace cached history and cannot be overwritten by olde
     parseRoute,
     targetKey,
     sessionFilter,
+    readSidebarPreferences,
     prependHistory,
     keepAgedTurns,
     api: () =>

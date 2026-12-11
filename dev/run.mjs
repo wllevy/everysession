@@ -71,6 +71,7 @@ for (const id of Object.keys(devices)) {
                 command: [process.execPath, repo('dev/fake-agy.mjs'), join(dir, id, 'agy')],
                 appDataDir: join(dir, id, 'agy'),
               },
+              { id: 'pi', name: 'Pi', demoKind: 'pi' },
             ]
           : []),
         ...(id === 'studio'

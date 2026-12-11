@@ -507,6 +507,205 @@ time {
   border-radius: 50%;
   background: var(--accent);
 }
+.shortcut-row {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  margin-top: 5px;
+  min-width: 0;
+}
+.shortcut-strip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 1px;
+}
+.shortcut-devices .shortcut-strip {
+  gap: 1px;
+  border-radius: 7px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.shortcut-strip > button,
+.shortcut-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  min-width: 32px;
+  max-width: 172px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+button.shortcut-agent {
+  padding-inline: 5px;
+  background: var(--bg);
+  border-color: var(--border);
+}
+.shortcut-strip > button.shortcut-device {
+  gap: 4px;
+  max-width: 144px;
+  padding-inline: 5px;
+}
+.shortcut-strip > button[data-clipped='true'] {
+  visibility: hidden;
+}
+.shortcut-strip button:hover,
+.shortcut-more:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.shortcut-strip button[aria-pressed='true'],
+.shortcut-more[data-selected='true'],
+.shortcut-more[aria-expanded='true'] {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.shortcut-strip button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.shortcut-strip button:focus-visible,
+.shortcut-more:focus-visible {
+  outline-offset: -2px;
+}
+.shortcut-device[data-offline='true'] .shortcut-label {
+  color: var(--text-3);
+}
+.shortcut-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shortcut-more {
+  align-self: center;
+  width: 46px;
+  background: var(--bg);
+  border-color: var(--border);
+}
+.shortcut-devices .shortcut-more {
+  width: 34px;
+}
+.shortcut-sizing {
+  position: absolute;
+  visibility: hidden;
+}
+.device-attention {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 16px;
+  height: 16px;
+  padding-inline: 3px;
+  border-radius: 999px;
+  background: var(--attention-bg);
+  color: var(--attention);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 65%, var(--attention-bg));
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.agent-emblem {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: color-mix(in srgb, hsl(var(--agent-hue) 65% 44%) 25%, var(--bg));
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+}
+.agent-emblem.brand-emblem::before {
+  width: 15px;
+  height: 15px;
+  background: currentColor;
+  content: '';
+  mask: var(--agent-icon) center / contain no-repeat;
+}
+.quota-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.shortcut-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  color: var(--text-2);
+  font-size: 11px;
+}
+.shortcut-hint > span {
+  flex: 1;
+}
+.shortcut-hint button {
+  min-width: 32px;
+  min-height: 32px;
+  justify-content: center;
+  align-items: center;
+}
+.shortcut-tooltip {
+  z-index: 5;
+  position: fixed;
+  max-width: 145px;
+  padding: 6px 8px;
+  white-space: normal;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  pointer-events: none;
+}
+.settings-shortcut-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.settings-shortcut-list li {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--border);
+}
+.settings-shortcut-list label {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.settings-shortcut-list input {
+  margin: 0;
+  min-height: 0;
+  accent-color: var(--accent);
+}
+.settings-shortcut-list label span:last-child {
+  overflow-wrap: anywhere;
+}
+.settings-shortcut-list .icon-button {
+  flex-shrink: 0;
+  min-width: 32px;
+  min-height: 32px;
+}
 .filter-panel {
   position: fixed;
   inset: auto;

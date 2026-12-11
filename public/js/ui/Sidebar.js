@@ -17,13 +17,14 @@ import { stateOf, needsYou, stateLabel } from '../session-state.js';
 import { Icon, IconButton } from '../icons.js';
 import { AppMenu } from './Chrome.js';
 import { SidebarFilters } from './SidebarFilters.js';
+import { agentName } from '../agents.js';
 // Inside a project group the project is the heading, so rows leave it out.
 export function SessionRow({ row, selected, device, showDevice, showProject = true }) {
   const state = stateOf(row),
     deviceName = device?.name || row.device,
     backendName =
       device?.backends.length > 1
-        ? device.backends.find((b) => b.id === row.backend)?.name || row.backend
+        ? agentName(device.backends.find((b) => b.id === row.backend) || row.backend)
         : '';
   const meta = [showDevice && deviceName, backendName].filter(Boolean).join(' · ');
   return html`<a
@@ -160,6 +161,7 @@ export function Sidebar() {
     limits: s.limits,
     listBy: s.listBy,
     sidebarWidth: s.sidebarWidth,
+    sidebarPreferences: s.sidebarPreferences,
   }));
   const [bulk, setBulk] = useState(false),
     [checked, setChecked] = useState([]),
@@ -241,7 +243,12 @@ export function Sidebar() {
         <${IconButton} name="plus" label=${t('newSession')} onClick=${() => openNewSession()} />
       </div>
     </header>
-    <${SidebarFilters} devices=${s.devices} filter=${s.filter} />
+    <${SidebarFilters}
+      devices=${s.devices}
+      rows=${s.rows}
+      filter=${s.filter}
+      preferences=${s.sidebarPreferences}
+    />
     ${bulk &&
     html`<div class="selection-bar" role="group" aria-label=${t('selectSessions')}>
       <span role="status">${t('selectedSessions', { count: selected.length })}</span>

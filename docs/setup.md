@@ -201,6 +201,14 @@ everysession-bridge settings set compactWindow 100000 --device laptop --agent cl
 everysession-bridge settings set compactWindow reset --device laptop --agent claude
 ```
 
+### Sidebar shortcuts
+
+Choose **Settings → Sidebar** to show, hide, or reorder devices and agents and to switch between icons and icons with names. These preferences are local to the browser. Hidden shortcuts are still reachable from the overflow menus and the filter panel. Devices use recent session activity until you set a custom order. Device badges count sessions awaiting an answer or approval.
+
+### Agent registry
+
+A new agent only needs a backend adapter. The UI discovers agents by the capability kind in the connector's hello message (the existing `backend` field) and uses the reported display name and feature flags. Adapter IDs remain specific to each device. The optional [registry](../public/js/agents.js) adds a short name, icon, accent color, and fallback UI defaults. An unregistered kind gets a letter avatar and a stable color.
+
 ## Security and permissions
 
 A single Hub password grants the ability to run code on every connected device with that device's connector account and backend permissions. The sign-in cookie lasts 30 days. See [SECURITY.md](../SECURITY.md) before allowing remote access.

@@ -1,3 +1,4 @@
+import { agentDetails, agentName, agentSupports } from '../agents.js';
 import { manageSessions } from '../session-actions.js';
 import { t, errorText } from '../i18n/index.js';
 import { html } from '../../vendor/preact-htm.mjs';
@@ -31,7 +32,7 @@ function SessionMenu({
   target,
   pinned,
   pending,
-  claude,
+  copySession,
   capability,
   archived,
   active,
@@ -69,7 +70,7 @@ function SessionMenu({
       label=${t('newSessionInThisDirectory')}
       onClick=${() => openNewSession({ mode: 'same' })}
     />
-    ${claude &&
+    ${copySession &&
     html`<${MenuItem}
       icon="copy"
       label=${t('copyToANewSession')}
@@ -128,7 +129,7 @@ export function Session() {
           html`<span class=${'state-badge ' + state}
             ><span class=${'state-dot ' + state}></span>${stateLabel(state)}</span
           >`}
-          <span>${device?.name || target.device} · ${capability?.name || target.backend}</span>
+          <span>${device?.name || target.device} · ${agentName(capability || target.backend)}</span>
           ${cwd && html`<span class="meta-path" title=${cwd}>${shortPath(cwd)}</span>`}
           ${thread?.backgroundTasks?.length > 0 &&
           html`<span class="task-badge" title=${thread.backgroundTasks.join('\n')}>
@@ -172,7 +173,7 @@ export function Session() {
         target=${target}
         pinned=${pinned}
         pending=${pending}
-        claude=${capability?.backend === 'claude'}
+        copySession=${agentSupports(capability || target.backend, 'copySession')}
         capability=${capability}
         archived=${thread?.archived ?? row?.archived}
         active=${isActive(state)}
@@ -185,7 +186,7 @@ export function Session() {
       target=${target}
       view=${view}
       canItems=${capability?.methods?.includes('items')}
-      backendName=${capability?.name || target.backend}
+      backendName=${agentName(capability || target.backend)}
       tasks=${sessionTasks(s.tasks, target)}
     />
     <div class="session-bottom">
@@ -203,7 +204,9 @@ export function Session() {
       />`}
       ${thread?.readOnly
         ? html`<p class="pending-card" role="status">
-            ${errorText({ code: 'codexDesktopReadOnly' })}
+            ${errorText({
+              code: agentDetails(capability || target.backend).readOnlyCode || 'sessionReadOnly',
+            })}
           </p>`
         : html`<${Composer}
             key=${targetKey(target)}

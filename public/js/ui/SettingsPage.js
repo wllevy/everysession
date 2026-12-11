@@ -6,28 +6,34 @@ import { locale, setLocale, t } from '../i18n/index.js';
 import { UI_RELEASE } from '../release.js';
 import { settingSections, settingsUrl } from '../router.js';
 import { serviceTiers } from '../settings.js';
+import { agentDetails, agentName, agentOptions } from '../agents.js';
+import { deviceActivity } from '../selectors.js';
+import { orderShortcuts, sidebarDefaults } from '../sidebar-preferences.js';
 import {
   browserDefaults,
   changeTheme,
   guard,
   setBrowserSettings,
   setListBy,
+  setSidebarPreferences,
   setState,
   toast,
   useStore,
 } from '../store.js';
 import { ProxyDevice } from './DeviceProxy.js';
+import { AgentIcon } from './AgentIcon.js';
 
 const repository = 'https://github.com/wllevy/everysession';
 const icons = {
   general: 'settings',
+  sidebar: 'sidebar',
   devices: 'monitor',
   models: 'quota',
   files: 'file',
   security: 'logout',
   about: 'info',
 };
-const nameOf = (backend) => backend?.name || backend?.id;
+const nameOf = agentName;
 const titleOf = (section) => t('settingsSection.' + section);
 const permissionChoices = [
   ['default', 'permissionAsk'],
@@ -339,8 +345,7 @@ function Backends({ device }) {
             <strong>${nameOf(b)}</strong
             ><span class="sub"
               >${[
-                b.transport ||
-                  (b.backend === 'antigravity' ? 'ACP' : b.backend === 'claude' ? 'SDK' : ''),
+                b.transport || agentDetails(b).transport,
                 b.desktopIpc === true
                   ? t('codexDesktopIpcAvailable')
                   : b.desktopIpc === false
@@ -444,13 +449,11 @@ function ModelFields({ device, backend, snapshot, busy, save }) {
   const selected =
     catalog.find((m) => m.model === backend.values.model || m.id === backend.values.model) ||
     catalog.find((m) => m.isDefault || m.id === 'default');
+  const agent = agentDetails(backend);
   const efforts =
     selected?.supportedReasoningEfforts?.map((entry) => entry.reasoningEffort) ||
-    (backend.backend === 'codex'
-      ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
-      : backend.backend === 'claude'
-        ? ['low', 'medium', 'high', 'xhigh', 'max']
-        : ['low', 'medium', 'high', 'xhigh']);
+    agent.efforts ||
+    [];
   const scope = scopeOf(device, backend);
   const can = (key) => backend.settingsOptions?.includes(key);
   const field = (key, props) =>
@@ -474,10 +477,10 @@ function ModelFields({ device, backend, snapshot, busy, save }) {
     ? serviceTiers(selected)
         .map((tier) => (tier.id === 'priority' ? 'fast' : tier.id))
         .filter((tier) => ['fast', 'flex'].includes(tier))
-    : backend.backend === 'claude'
-      ? ['fast']
-      : ['fast', 'flex'];
-  const compact = backend.backend === 'claude' ? 'compactWindow' : 'compactTokens';
+    : agent.tiers || [];
+  const compact = backend.settingsOptions?.includes('compactWindow')
+    ? 'compactWindow'
+    : agent.compactSetting || 'compactTokens';
   return html`
     <datalist id="settings-model-list">
       ${catalog.map(
@@ -641,6 +644,99 @@ function About({ snapshot }) {
   <//>`;
 }
 
+function ShortcutOrder({ title, entries, items, alternateKey, save }) {
+  const key = alternateKey || 'id';
+  const hidden = entries.filter((entry) => !items.some((item) => item[key] === entry.id));
+  const store = (next) =>
+    save([...next.map((item) => ({ id: item[key], pinned: item.pinned })), ...hidden]);
+  const move = (index, delta) => {
+    const next = [...items];
+    [next[index], next[index + delta]] = [next[index + delta], next[index]];
+    store(next);
+  };
+  const pin = (id, pinned) => {
+    const prior = entries.find((entry) => entry.id === id);
+    save(
+      prior
+        ? entries.map((entry) => (entry.id === id ? { ...entry, pinned } : entry))
+        : [...entries, { id, pinned, ordered: false }],
+    );
+  };
+  return html`<${Group} title=${title}>
+    <${Row} label=${t('sidebarShowInShortcuts')} scope=${t('settingsScopeBrowser')}>
+      <${Reset} label=${title} disabled=${!entries.length} onClick=${() => save([])} />
+    <//>
+    ${items.length
+      ? html`<ul class="settings-shortcut-list">
+          ${items.map(
+            (item, index) =>
+              html`<li key=${item[key]}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked=${item.pinned}
+                    onChange=${(e) => pin(item[key], e.currentTarget.checked)}
+                  />
+                  ${alternateKey && html`<${AgentIcon} agent=${item} />`}
+                  <span>${item.name || item[key]}</span>
+                </label>
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label=${t('sidebarMoveUp', { name: item.name })}
+                  disabled=${index === 0}
+                  onClick=${() => move(index, -1)}
+                >
+                  <${Icon} name="up" size=${16} />
+                </button>
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label=${t('sidebarMoveDown', { name: item.name })}
+                  disabled=${index === items.length - 1}
+                  onClick=${() => move(index, 1)}
+                >
+                  <${Icon} name="down" size=${16} />
+                </button>
+              </li>`,
+          )}
+        </ul>`
+      : html`<p class="settings-group-help">${t('waitingForConnector')}</p>`}
+  <//>`;
+}
+
+function SidebarSettings({ snapshot }) {
+  const { pref, rows } = useStore((s) => ({ pref: s.sidebarPreferences, rows: s.rows }));
+  const choose = (key, value) => setSidebarPreferences((current) => ({ ...current, [key]: value }));
+  const devices = orderShortcuts(deviceActivity(snapshot.devices, rows), pref.devices);
+  const agents = orderShortcuts(agentOptions(snapshot.devices), pref.agents, 'kind');
+  return html`<${Group} title=${t('sidebarAppearance')}>
+      <${BrowserField}
+        label=${t('sidebarAgentDisplay')}
+        value=${pref.agentDisplay}
+        initial=${sidebarDefaults.agentDisplay}
+        options=${[
+          ['icons', t('sidebarIcons')],
+          ['labels', t('sidebarIconsAndNames')],
+        ]}
+        set=${(value) => choose('agentDisplay', value)}
+      />
+    <//>
+    <${ShortcutOrder}
+      title=${t('devices')}
+      entries=${pref.devices}
+      items=${devices}
+      save=${(v) => choose('devices', v)}
+    />
+    <${ShortcutOrder}
+      title=${t('filterAgent')}
+      entries=${pref.agents}
+      items=${agents}
+      alternateKey="kind"
+      save=${(v) => choose('agents', v)}
+    />`;
+}
+
 export function SettingsPage({ route }) {
   const [snapshot, setSnapshot] = useState(null),
     [busy, setBusy] = useState(false),
@@ -684,6 +780,7 @@ export function SettingsPage({ route }) {
   const section = route.settings === 'index' ? 'general' : route.settings;
   const views = {
     general: General,
+    sidebar: SidebarSettings,
     devices: Devices,
     models: Models,
     files: Files,

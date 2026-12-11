@@ -1,7 +1,10 @@
+import { agentSupports } from './agents.js';
 import { errorText, legacyDefaultModel, t } from './i18n/index.js';
 import { tokens } from './format.js';
 export function effortLabel(thread, backend) {
-  return thread?.reasoningEffort || (backend === 'claude' ? t('automatic') : '');
+  return (
+    thread?.reasoningEffort || (agentSupports(backend, 'automaticEffort') ? t('automatic') : '')
+  );
 }
 
 export function settingsSelection(thread, models, backend) {
@@ -15,12 +18,11 @@ export function settingsSelection(thread, models, backend) {
   const inherited = thread?.reasoningEffortSource && thread.reasoningEffortSource !== 'session';
   return {
     model: chosen?.model || value || '',
-    effort:
-      backend === 'claude'
-        ? inherited
-          ? 'default'
-          : thread?.reasoningEffort || 'default'
-        : thread?.reasoningEffort || chosen?.defaultReasoningEffort || '',
+    effort: agentSupports(backend, 'automaticEffort')
+      ? inherited
+        ? 'default'
+        : thread?.reasoningEffort || 'default'
+      : thread?.reasoningEffort || chosen?.defaultReasoningEffort || '',
   };
 }
 

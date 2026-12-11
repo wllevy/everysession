@@ -1,3 +1,4 @@
+import { agentName } from '../agents.js';
 import { settingsUrl } from '../router.js';
 import { t } from '../i18n/index.js';
 import { html, useState, useEffect } from '../../vendor/preact-htm.mjs';
@@ -150,7 +151,7 @@ export function DeviceList({ onPick }) {
                 >${d.backends
                   .map((backend) =>
                     [
-                      backend.name || backend.id,
+                      agentName(backend),
                       backend.transport === 'daemon' && t('codexSharedDaemon'),
                       backend.desktopIpc === true && t('codexDesktopIpcAvailable'),
                       backend.desktopIpc === false && t('codexDesktopIpcUnavailable'),
