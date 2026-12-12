@@ -34,6 +34,28 @@ function fixture(t, overrides) {
   return { queue, journal, sent, add };
 }
 
+test('withdrawal cannot overwrite a result or dismiss an uncertain send', (t) => {
+  const { journal, add } = fixture(t);
+  const message = add('thread');
+  assert.throws(() => journal.cancel('b', message.id, 'other'), { code: 'recordNotFound' });
+  for (const state of [
+    'sending',
+    'started',
+    'completed',
+    'failed',
+    'interrupted',
+    'error',
+    'uncertain',
+  ]) {
+    message.state = state;
+    assert.throws(() => journal.cancel('b', message.id, 'thread'));
+    assert.equal(message.state, state);
+  }
+  // Removing a previously verified uncertain record in the UI still works.
+  journal.cancel('b', message.id);
+  assert.equal(message.state, 'cancelled');
+});
+
 test('a blocked read does not delay other sessions or allow a cancelled message to start', async (t) => {
   const slow = Promise.withResolvers();
   const { queue, journal, sent, add } = fixture(t, {

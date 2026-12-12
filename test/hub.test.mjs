@@ -509,6 +509,10 @@ test('late device results, device task reports and removals settle what the hub 
     await wait(() => hub.store.sessions().length === 1);
     send({ type: 'tasks', entries: [{ id: 'sent', state: 'completed', updated: since - 60000 }] });
     await wait(() => hub.store.findJob('sent').device_state === 'completed');
+    // The device reconnected and completed the message after a caller saw it queued.
+    const late = await api('/api/remove', { id: 'sent', queuedOnly: true });
+    assert.equal(late.code, 'messageNotQueued');
+    assert.equal(hub.store.findJob('sent').state, 'done');
     assert.ok((await api('/api/tasks?since=' + since)).rows.some((t) => t.id === 'sent'));
     // The short turn was never seen running, yet the session is unread.
     assert.equal(hub.store.sessions()[0].unread, true);

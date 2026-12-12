@@ -75,14 +75,21 @@ export class Journal {
         turnId: r.turnId,
       }));
   }
-  cancel(backend, id) {
+  cancel(backend, id, session) {
     const r = this.records.find((r) => r.id === id && r.backend === backend);
-    if (!r) throw appError('recordNotFound');
+    if (!r || (session !== undefined && r.args.session !== session))
+      throw appError('recordNotFound');
+    if (r.state === 'cancelled') return { ok: true };
     if (r.state === 'sending') throw appError('submissionInProgress');
     if (r.state === 'started') throw appError('taskAlreadyStarted');
+    // Only the Hub's sessionless cleanup RPC may dismiss an uncertain record.
+    const cleanup = session === undefined && r.state === 'uncertain';
+    if (!cleanup && (r.method !== 'send' || r.state !== 'queued'))
+      throw appError('messageNotQueued');
     r.state = 'cancelled';
     delete r.error;
     this.save();
+    this.flush();
     return { ok: true };
   }
   cancelQueued(backend, session, stopId) {
@@ -95,6 +102,7 @@ export class Journal {
       }
     }
     this.save();
+    this.flush();
   }
   entries(records = this.records) {
     return records.map((r) => ({
@@ -109,6 +117,15 @@ export class Journal {
   receipts() {
     return this.records.filter((r) => r.result).map((r) => ({ id: r.id, result: r.result }));
   }
+  // Publish cancelled sends before acknowledging the cancel or stop request.
+  flush() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.dirty.size) return;
+    const entries = this.entries([...this.dirty]);
+    this.dirty.clear();
+    this.transmit({ type: 'tasks', entries });
+  }
   save() {
     for (const r of this.records) {
       const signature = JSON.stringify([r.state, r.turnId, r.error, r.delivery]);
@@ -120,13 +137,7 @@ export class Journal {
     }
     // Keep this batch independent of log retention. A long burst must
     // neither postpone all notifications nor drop an older task's last update.
-    if (!this.timer && this.dirty.size)
-      this.timer = setTimeout(() => {
-        this.timer = null;
-        const entries = this.entries([...this.dirty]);
-        this.dirty.clear();
-        this.transmit({ type: 'tasks', entries });
-      }, 30);
+    if (!this.timer && this.dirty.size) this.timer = setTimeout(() => this.flush(), 30);
     // Keep every unfinished record and the latest 300 finished ones.
     const terminal = this.records.filter((r) => TERMINAL.includes(r.state));
     if (terminal.length > 300) {

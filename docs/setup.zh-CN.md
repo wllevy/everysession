@@ -191,6 +191,9 @@ agent-bridge send example123 "请核对最近的测试结果" --wait
 agent-bridge send example123 "请看这张截图" --file screenshot.png
 ```
 
+- 用 `show <session> --follow` 持续查看当前会话的文本和操作，直到会话结束运行或需要输入。可用 `--timeout` 指定秒数。需要 JSON 或历史轮次时，使用普通的 `show`。
+- 用 `stop --task <id>` 撤回一条排队中的消息，编号来自 `send` 或 `tasks`。无论消息在 Hub 等设备上线，还是已在设备上等下一轮，都只撤回指定消息。消息开始执行后无法单独撤回。`stop <session>` 会清空整个会话的队列并中断当前轮次。
+- 用 `models <device> <agent>` 查看可用模型和思考强度，用 `settings <session> --model <model> --effort <effort>` 修改单个会话的模型或思考强度。全局设置在网页的 `/settings` 管理。
 - 用 `send --file` 或 `new --file` 随消息附上图片和文档。多个附件可重复使用 `--file`。单独传输文件用 `scp`，同步目录用 `rsync`。
 - `<session>` 可用设备/后端/会话 ID、完整 ID 或至少六位的唯一前缀。`show --all` 按需读取轮内追加的消息和操作。`tasks --session <session> --json` 可查看发送方、轮次和回执。发送方会话由调用端提供，仅供联系。
 - `send` 默认返回消息编号。回执区分新轮次、插入当前轮次、等待下一轮和等待设备上线。未确认时只显示已提交。普通阻塞问题可直接用纯文本回答，多题用问题 ID 到答案的 JSON 对象。审批和私密输入请在客户端处理。
@@ -212,13 +215,6 @@ agent-bridge send example123 "请看这张截图" --file screenshot.png
 见 [Codex app-server 协议](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server/README.md)、[Claude Code 环境变量](https://code.claude.com/docs/en/env-vars)、[Claude Fast 模式](https://code.claude.com/docs/en/fast-mode)和 [Antigravity ACP 文档](https://antigravity.google/docs/ide/extensions/acp/)。EverySession 不会改写 Agent 自己的配置文件。
 
 语言、主题、默认侧栏视图、停止前确认、上下文提醒阈值和自动图片预览只在当前浏览器生效。上传上限由 Hub 和连接器分别校验，默认每个文件 20 MiB，可在全局调低。回收站保留期按设备设置，默认七天。可以在「账户与安全」退出所有浏览器的登录，口令和设备令牌在 `hub.json` 管理。
-
-```sh
-everysession-bridge settings get
-everysession-bridge settings set execution ask
-everysession-bridge settings set compactWindow 100000 --device laptop --agent claude
-everysession-bridge settings set compactWindow reset --device laptop --agent claude
-```
 
 ### 侧栏快捷栏
 
@@ -246,7 +242,7 @@ everysession-bridge settings set compactWindow reset --device laptop --agent cla
 
 Antigravity 使用独立审批配置和原生档位。不同 ACP 进程分别缓存会话，切档或终端更新记录后，过期副本会从磁盘重新加载。请使用支持 `--cli_dir_name`、ACP Default 和 Accept edits 模式的 agy 版本。
 
-Bridge 的 `new` 和 `send` 支持 `--permission ask|auto-edit|full`。显式带权限的消息会等当前轮次结束再发送，用法见 `everysession-bridge help`。
+Bridge 的 `new` 和 `send` 支持 `--permission ask|auto-edit|full`。`send` 默认沿用会话权限。显式指定权限时，消息会等当前轮次结束再发送，连接器在提交消息时将新权限保存为会话设置，后续轮次继续沿用。用 `show <session>` 查看当前权限。
 
 ### 管理会话
 

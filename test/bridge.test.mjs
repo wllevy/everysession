@@ -42,6 +42,26 @@ test('the CLI only offers files as message attachments', async () => {
   }
 });
 
+test('the CLI follows sessions through show and limits settings to a session', async () => {
+  const cli = client(tmpdir(), { ...process.env, EVERYSESSION_BRIDGE_FILE: repo('test/missing') });
+  const help = await cli('help', '--all');
+  assert.match(help.out, /show <session> .*--follow/);
+  assert.match(help.out, /stop <session> .*--task/);
+  assert.match(help.out, /permission persists/);
+  assert.doesNotMatch(help.out, /\bwatch\b|settings (get|set)/);
+  assert.equal((await cli('watch', 'idle')).code, 1);
+  for (const args of [['get'], ['set', 'execution', 'full', '--yes']]) {
+    const result = await cli('settings', ...args);
+    assert.equal(result.code, 1);
+    assert.match(result.err, /web UI/);
+  }
+  for (const args of [['--task'], ['idle', '--task', 'one'], ['idle', 'two']]) {
+    const result = await cli('stop', ...args);
+    assert.equal(result.code, 1);
+    assert.match(result.err, /Usage/);
+  }
+});
+
 test('agent-bridge reaches the hub through the local connector: create, send, wait, attachments, provenance', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-bridge-'));
   const hub = createHub({
@@ -143,6 +163,48 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     assert.equal(lost.code, 1, lost.err);
     assert.equal(lost.out, '');
     assert.match(lost.err, /could not be verified/);
+    const done = await cli('stop', '--task', older);
+    assert.equal(done.code, 1);
+    assert.match(done.err, /completed/);
+    assert.equal(hub.store.findJob(older).device_state, 'completed');
+    assert.equal((await cli('stop', '--task', randomUUID())).code, 1);
+
+    // Withdraw a single send before dispatch, without requiring a live session.
+    const offline = randomUUID(),
+      other = randomUUID();
+    for (const id of [offline, other])
+      hub.store.job({
+        id,
+        device: 'offline',
+        backend: 'codex',
+        session: 'absent',
+        method: 'send',
+        args: { text: id },
+      });
+    assert.equal((await cli('stop', '--task', offline)).code, 0);
+    assert.equal(hub.store.findJob(offline).state, 'removed');
+    assert.equal(hub.store.findJob(other).state, 'queued');
+    assert.equal((await cli('stop', '--task', offline)).code, 0);
+
+    // Explicit permission changes wait for the next turn on a running session.
+    const queued = [];
+    for (const message of ['first', 'second']) {
+      const result = await cli('send', 'running', message, '--permission', 'ask', '--json');
+      assert.equal(result.code, 0, result.err);
+      queued.push(JSON.parse(result.out).task);
+    }
+    const cancelled = await cli('stop', '--task', queued[0]);
+    assert.equal(cancelled.code, 0, cancelled.err);
+    assert.equal(hub.store.findJob(queued[0]).device_state, 'cancelled');
+    assert.equal(hub.store.findJob(queued[1]).device_state, 'queued');
+    assert.equal(
+      hub.store.jobs({ session: 'running' }).some((j) => j.method === 'stop'),
+      false,
+    );
+    assert.equal((await cli('show', 'running', '--follow', '--timeout', '0.5')).code, 2);
+    assert.equal((await cli('stop', 'running')).code, 0);
+    assert.equal(hub.store.findJob(queued[1]).device_state, 'cancelled');
+
     const question = 'test/codex/question';
     const pending = await cli('show', question, '--json');
     assert.equal(pending.code, 3);
@@ -247,6 +309,9 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
 
     const shownJson = await cli('show', ref, '--json');
     assert.equal(JSON.parse(shownJson.out).permission, 'ask');
+    const updated = await cli('settings', refIdle, '--model', 'demo-fast', '--effort', 'medium');
+    assert.equal(updated.code, 0, updated.err);
+    assert.equal(JSON.parse((await cli('show', refIdle, '--json')).out).thread.model, 'demo-fast');
     const second = 'test/codex/idle';
     for (const method of ['archive', 'unarchive']) {
       const result = await cli(method, ref, second);
@@ -394,9 +459,13 @@ test('bridge waits reconnect after token rotation and never finish a session fro
   assert.equal(JSON.parse(stale.out).syncedAt, 12345);
   assert.match((await cli('show', ref)).out, /CACHED/);
   assert.equal((await cli('wait', ref, '--timeout', '0.4')).code, 2);
-  assert.equal((await cli('watch', ref, '--timeout', '0.4')).code, 2);
+  assert.equal((await cli('show', ref, '--follow', '--timeout', '0.4')).code, 2);
   assert.equal((await cli('send', ref, 'no')).code, 1);
   cached = false;
+  const followed = await cli('show', ref, '--follow', '--timeout', '2');
+  assert.equal(followed.code, 0, followed.err);
+  assert.match(followed.out, /unrelated/);
+  assert.match(followed.out, /\(idle\)/);
   pendingAction = {
     kind: 'input',
     id: 'private',

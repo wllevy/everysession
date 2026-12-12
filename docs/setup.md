@@ -195,6 +195,9 @@ agent-bridge send example123 "Check the latest test results" --wait
 agent-bridge send example123 "Review this screenshot" --file screenshot.png
 ```
 
+- Use `show <session> --follow` to stream text and activity until the session stops running or needs input. Set `--timeout` in seconds. Use plain `show` for JSON or history.
+- Use `stop --task <id>` with a message ID from `send` or `tasks` to withdraw one message waiting for a device or queued for the next turn. Once it starts, withdrawal fails. `stop <session>` clears the entire session queue and interrupts the current turn.
+- List models and reasoning efforts with `models <device> <agent>`. Change either value for one session with `settings <session> --model <model> --effort <effort>`. Manage global settings at `/settings` in the web UI.
 - Attach images and documents to messages with `send --file` or `new --file`. Repeat `--file` for multiple attachments. Use `scp` to copy files and `rsync` to sync directories.
 - Use device/backend/ID, a full ID or a unique prefix of at least six characters for `<session>`. Use `show --all` for interjections and activity. Use `tasks --session <session> --json` for sender, turn and delivery details. The caller supplies the sender session for replies.
 - `send` returns a message ID. Receipts distinguish a new turn, steering, waiting for the next turn and waiting for an offline device. A submission can still be awaiting confirmation. Answer one blocking question with text or multiple questions with a JSON object keyed by question ID. Handle approvals and private input in the client.
@@ -216,13 +219,6 @@ The device list shows the connector version, Codex transports, desktop IPC avail
 See the [Codex app-server protocol](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server/README.md), [Claude Code environment variables](https://code.claude.com/docs/en/env-vars), [Claude Fast mode](https://code.claude.com/docs/en/fast-mode), and [Antigravity ACP documentation](https://antigravity.google/docs/ide/extensions/acp/). EverySession does not rewrite the agents' configuration files.
 
 Language, theme, default sidebar view, the stop confirmation, the context warning threshold, and automatic image previews apply only in the current browser. Files limits uploads at both the Hub and connector. The default is 20 MiB per file and can be lowered globally. Trash retention is set per device and defaults to seven days. **Account and security** can sign out every browser. The password and device tokens are managed in `hub.json`.
-
-```sh
-everysession-bridge settings get
-everysession-bridge settings set execution ask
-everysession-bridge settings set compactWindow 100000 --device laptop --agent claude
-everysession-bridge settings set compactWindow reset --device laptop --agent claude
-```
 
 ### Sidebar shortcuts
 
@@ -250,7 +246,7 @@ The Hub password gives access to the permission control. The browser asks for co
 
 Antigravity uses a separate review profile and native execution modes. Each ACP process retains its own in-memory view of the conversation. EverySession reloads from disk on a policy or external conversation change when the cached copy is stale. Use an agy version with `--cli_dir_name` and ACP Default and Accept edits modes.
 
-Bridge accepts `--permission ask|auto-edit|full` on `new` and `send`. A send with an explicit permission waits for the current turn to finish. See `everysession-bridge help`.
+Bridge accepts `--permission ask|auto-edit|full` on `new` and `send`. By default, `send` inherits the session permission. A send with an explicit permission waits for the current turn to finish. When submitting the message, the connector saves that permission for subsequent turns in the session. Check it with `show <session>`.
 
 ### Manage sessions
 

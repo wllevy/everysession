@@ -79,6 +79,7 @@ export default {
   loginPasswordIncorrect: 'Incorrect access password.',
   loginRateLimited: 'Try again later.',
   loginRequired: 'Sign in to continue.',
+  messageNotQueued: 'Only queued messages can be withdrawn. Check the latest receipt.',
   modelUnavailable: 'Select a model available on this device',
   originMismatch: 'Request origin does not match.',
   previousTurnActive: 'The previous turn is still running.',

@@ -19,29 +19,29 @@ const HELP = `agent-bridge connects to sessions through the local EverySession c
 
   agent-bridge devices
   agent-bridge sessions [device] [agent] [--cwd path] [--search text] [--active] [--archived] [--limit n]
-  agent-bridge show <session> [--turns n] [--all]
+  agent-bridge show <session> [--turns n] [--all] | --follow [--timeout seconds]
   agent-bridge send <session> <prompt|-> [--file path]... [--wait]
   agent-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--file path]... [--wait]
   agent-bridge wait <task|session> [--timeout seconds]
   agent-bridge tasks [--session session] [--active] [--limit n]
-  agent-bridge stop <session>
+  agent-bridge stop <session> | --task <id>
 
 Use device/agent/ID or a unique ID (prefix >= 6). Use - to read from stdin.
 Wait on a task for its turn, or a session for idle. Several sends can share a turn.
+Stop a session to clear its queue and interrupt it. Use stop --task to withdraw one queued message.
 Use --json for devices, sessions, show, tasks, send, new or wait.
 Exit codes: 0 success, 1 failed, 2 timed out, 3 awaiting input or approval.
-For watch, models, settings and session management, run agent-bridge help --all.`;
+For models, settings and session management, run agent-bridge help --all.`;
 const EXTRA = `
-  agent-bridge watch <session> [--timeout seconds]
   agent-bridge models <device> <agent>
   agent-bridge settings <session> [--model m] [--effort e]
-  agent-bridge settings get [device] [agent]
-  agent-bridge settings set <key> <value|reset> [--device device] [--agent agent] [--yes]
   agent-bridge archive <session>...
   agent-bridge unarchive <session>...
   agent-bridge delete <session>... --yes
 
 send and new accept --file path (repeatable) and --permission ask|auto-edit|full.
+An explicit permission persists for the session. On send it waits for the next turn.
+show --follow streams text and activity until the session stops running.
 send answers a blocking question. Use a JSON object keyed by question ID for several.
 Approvals and secret input stay in the original client or web UI.
 Agent aliases: codex, claude, cc, gemini, agy.`;
@@ -50,7 +50,7 @@ Agent aliases: codex, claude, cc, gemini, agy.`;
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = { file: [] },
   pos = [];
-const BOOLEAN = ['all', 'active', 'wait', 'json', 'help', 'archived', 'yes'];
+const BOOLEAN = ['all', 'active', 'wait', 'json', 'help', 'archived', 'yes', 'follow'];
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === '-' || !a.startsWith('--')) pos.push(a);
@@ -578,11 +578,10 @@ async function waitFor(ref, timeout) {
     }
   }
 }
-async function watch(ref, timeout) {
-  startWait(timeout, 'Watch timed out.');
+async function follow(ref, timeout) {
+  startWait(timeout, 'Timed out following session.');
   const target = await sessionOf(ref);
   const seen = new Set();
-  let first = true;
   for (;;) {
     const view = reader(target);
     const live = await view.read('live');
@@ -602,11 +601,9 @@ async function watch(ref, timeout) {
       const key = i.id + ':' + (i.text || '').length;
       if (!i.id || seen.has(key)) continue;
       seen.add(key);
-      if (first && i.type === 'agentMessage' && turn.status === 'inProgress') continue;
       const text = itemText(i, true);
       if (text) console.log(text + '\n');
     }
-    first = false;
     const state = stateOf(live);
     if (state !== 'running') {
       console.log(live.pendingAction ? pendingText(live.pendingAction, target) : '(' + state + ')');
@@ -616,6 +613,23 @@ async function watch(ref, timeout) {
   }
 }
 const timeout = () => Number(flags.timeout ?? 540);
+
+async function withdraw(id) {
+  const task = await findTask(id);
+  if (!task) throw new Exit('Task not found: ' + id);
+  if (task.method !== 'send') throw new Exit('Only queued messages can be withdrawn.');
+  const state = taskCode(task);
+  if (state === 'cancelled') return console.log('Already cancelled ' + id);
+  if (state === 'queued') {
+    await call('remove', { id, queuedOnly: true });
+  } else if (state === 'queued-device') {
+    const request = await action(task, 'cancel', { id });
+    await settle(request.id);
+  } else {
+    throw new Exit(`Cannot withdraw ${id} (${state}). Only queued messages can be withdrawn.`);
+  }
+  console.log('Cancelled ' + id);
+}
 
 // ---------- commands ----------
 const commands = {
@@ -666,6 +680,11 @@ const commands = {
       );
   },
   async show() {
+    if (flags.follow) {
+      if (flags.json || flags.all || flags.turns !== undefined)
+        usage('show <session> --follow [--timeout seconds]');
+      return follow(pos[0], timeout());
+    }
     return showSession(await sessionOf(pos[0]), Number(flags.turns ?? 1), flags.all);
   },
   async models() {
@@ -741,46 +760,12 @@ const commands = {
     if (!pos[0]) usage('wait <task|session> [--timeout seconds]');
     return waitFor(pos[0], timeout());
   },
-  async watch() {
-    return watch(pos[0], timeout());
-  },
   async settings() {
-    if (pos[0] === 'get') {
-      const view = await call('settings');
-      const device = pos[1] && view.devices.find((d) => d.id === pos[1]);
-      if (pos[1] && !device) throw new Exit('Unknown device ' + pos[1]);
-      const backend = pos[2] && device && findBackend(device, pos[2]);
-      if (pos[2] && !backend) throw new Exit('Unknown backend ' + pos[2]);
-      console.log(JSON.stringify(backend || device || view, null, 2));
-      return;
-    }
-    if (pos[0] === 'set') {
-      const [, key, input] = pos;
-      if (!key || input === undefined || (flags.agent && !flags.device))
-        usage('settings set <key> <value|reset> [--device device] [--agent agent] [--yes]');
-      const target = flags.agent ? await agentOf(flags.device, flags.agent) : null;
-      const value =
-        input === 'reset'
-          ? null
-          : key === 'execution'
-            ? permissions.get(input) || input
-            : ['uploadMiB', 'trashDays', 'compactTokens', 'compactWindow'].includes(key)
-              ? Number(input)
-              : input;
-      if (typeof value === 'number' && !Number.isFinite(value))
-        throw new Exit('Expected a number for ' + key);
-      const saved = await call('settings', {
-        key,
-        value,
-        device: flags.device,
-        backend: target?.backend,
-        confirm: !!flags.yes,
-      });
-      console.log(JSON.stringify(saved, null, 2));
-      return;
-    }
+    if (pos[0] === 'get' || pos[0] === 'set')
+      throw new Exit('Manage global settings in the web UI at /settings.');
+    if (pos.length !== 1 || !(flags.model || flags.effort))
+      usage('settings <session> [--model m] [--effort e]');
     const target = await sessionOf(pos[0]);
-    if (!(flags.model || flags.effort)) usage('settings <session> [--model m] [--effort e]');
     const { id } = await action(target, 'settings', {
       ...(flags.model ? { model: flags.model } : {}),
       ...(flags.effort ? { effort: flags.effort } : {}),
@@ -792,6 +777,8 @@ const commands = {
   unarchive: () => manageSessions('unarchive'),
   delete: () => manageSessions('delete'),
   async stop() {
+    if (rest.length === 2 && flags.task) return withdraw(flags.task);
+    if (rest.length !== 1 || !pos[0]) usage('stop <session> | --task <id>');
     const target = await sessionOf(pos[0]);
     const { id } = await action(target, 'stop');
     const t = await settle(id);

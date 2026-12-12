@@ -178,9 +178,13 @@ export function createHub(config, deps = {}) {
         return json(res, { ok: true });
       }
       if (path === '/api/remove' && req.method === 'POST') {
-        const { id } = await body(req),
+        const { id, queuedOnly } = await body(req),
           job = store.findJob(id);
         if (!job) throw appError('recordNotFound');
+        if (job.state === 'removed') return json(res, { ok: true });
+        // A device can reconnect between the caller's lookup and this request.
+        if (queuedOnly && (job.method !== 'send' || job.state !== 'queued'))
+          throw appError('messageNotQueued');
         if (job.state === 'sending' || ['sending', 'queued', 'started'].includes(job.device_state))
           throw appError('requestRunning');
         store.update(id, 'removed');

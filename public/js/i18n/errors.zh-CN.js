@@ -75,6 +75,7 @@ export default {
   loginPasswordIncorrect: '登录口令不正确',
   loginRateLimited: '请稍后再试',
   loginRequired: '请登录',
+  messageNotQueued: '只能撤回排队中的消息，请检查最新回执。',
   modelUnavailable: '请选择此设备上的可用模型。',
   originMismatch: '来源不匹配',
   previousTurnActive: '上一条还在处理',

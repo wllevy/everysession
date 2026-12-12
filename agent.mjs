@@ -85,7 +85,7 @@ export async function startConnector(
       if (b.controls.get(a.session).deleted) throw appError('sessionDeleted');
       return { queued: true, id };
     },
-    cancel: (b, a) => journal.cancel(b.id, a.id),
+    cancel: (b, a) => journal.cancel(b.id, a.id, a.session),
     stop: (b, a, id) => {
       journal.cancelQueued(b.id, a.session, id);
       return b.interruptRunning(a.session);
