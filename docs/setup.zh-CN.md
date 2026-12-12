@@ -188,8 +188,10 @@ sessions.example.com {
 agent-bridge sessions --search example
 agent-bridge show example123 --turns 3
 agent-bridge send example123 "请核对最近的测试结果" --wait
+agent-bridge send example123 "请看这张截图" --file screenshot.png
 ```
 
+- 用 `send --file` 或 `new --file` 随消息附上图片和文档。多个附件可重复使用 `--file`。单独传输文件用 `scp`，同步目录用 `rsync`。
 - `<session>` 可用设备/后端/会话 ID、完整 ID 或至少六位的唯一前缀。`show --all` 按需读取轮内追加的消息和操作。`tasks --session <session> --json` 可查看发送方、轮次和回执。发送方会话由调用端提供，仅供联系。
 - `send` 默认返回消息编号。回执区分新轮次、插入当前轮次、等待下一轮和等待设备上线。未确认时只显示已提交。普通阻塞问题可直接用纯文本回答，多题用问题 ID 到答案的 JSON 对象。审批和私密输入请在客户端处理。
 - `wait <task>` 查找这条消息对应的轮次，多条消息可能共享回复。找不到时会明确报错。`wait <session>` 等待会话空闲。两者都不判断后台实验是否完成。短暂断线时会在超时前重连，超时后可用同一编号继续等待。

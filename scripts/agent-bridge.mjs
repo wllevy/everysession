@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // agent-bridge: lets an agent on any connected device work with the agents on
 // every device (Codex, Claude Code, Antigravity) through the EverySession hub:
-// start sessions, send them work, wait for and read their answers, move files.
+// start sessions, send messages with attachments, and read replies.
 // It talks to the hub through this device's connector (see connector/bridge.mjs),
 // so it needs no password; the connector must be running.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -21,7 +21,7 @@ const HELP = `agent-bridge connects to sessions through the local EverySession c
   agent-bridge sessions [device] [agent] [--cwd path] [--search text] [--active] [--archived] [--limit n]
   agent-bridge show <session> [--turns n] [--all]
   agent-bridge send <session> <prompt|-> [--file path]... [--wait]
-  agent-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--wait]
+  agent-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--file path]... [--wait]
   agent-bridge wait <task|session> [--timeout seconds]
   agent-bridge tasks [--session session] [--active] [--limit n]
   agent-bridge stop <session>
@@ -30,11 +30,9 @@ Use device/agent/ID or a unique ID (prefix >= 6). Use - to read from stdin.
 Wait on a task for its turn, or a session for idle. Several sends can share a turn.
 Use --json for devices, sessions, show, tasks, send, new or wait.
 Exit codes: 0 success, 1 failed, 2 timed out, 3 awaiting input or approval.
-For watch, push, pull, models, settings and session management: agent-bridge help --all`;
+For watch, models, settings and session management, run agent-bridge help --all.`;
 const EXTRA = `
   agent-bridge watch <session> [--timeout seconds]
-  agent-bridge push <session> <local-file>
-  agent-bridge pull <session> <remote-path> [local-path]
   agent-bridge models <device> <agent>
   agent-bridge settings <session> [--model m] [--effort e]
   agent-bridge settings get [device] [agent]
@@ -193,7 +191,7 @@ const MIME = {
 };
 const mimeOf = (path) =>
   MIME[/\.([^./\\]+)$/.exec(path)?.[1]?.toLowerCase()] || 'application/octet-stream';
-async function upload(target, file) {
+async function uploadAttachment(target, file) {
   const path = resolve(file);
   if (!existsSync(path)) throw new Exit('Local file not found: ' + path);
   const data = readFileSync(path);
@@ -314,7 +312,7 @@ async function send(target, text, files, created = false) {
     }
   }
   const attached = [];
-  for (const f of files) attached.push(await upload(target, f));
+  for (const f of files) attached.push(await uploadAttachment(target, f));
   const { id } = await action(target, 'send', { text, files: attached, from: caller(), execution });
   const result = { ...target, task: id, files: attached.map((f) => f.path) };
   if (!online) return { ...result, delivery: 'waiting-device' };
@@ -802,25 +800,6 @@ const commands = {
         ? 'Queue cleared. No turn was running.'
         : 'Interrupted ' + label(target),
     );
-  },
-  async push() {
-    const [ref, file] = pos;
-    if (!file) usage('push <session> <local-file>');
-    const r = await upload(await sessionOf(ref), file);
-    console.log(r.path);
-  },
-  async pull() {
-    const [ref, path, local] = pos;
-    if (!path) usage('pull <session> <remote-path> [local-path]');
-    const target = await sessionOf(ref);
-    const res = await call('download', { ...target, path }, true);
-    const name =
-      decodeURIComponent(
-        /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('content-disposition') || '')?.[1] || '',
-      ) || basename(path);
-    const out = resolve(local || name);
-    writeFileSync(out, Buffer.from(await res.arrayBuffer()));
-    console.log(out);
   },
 };
 async function report(r) {

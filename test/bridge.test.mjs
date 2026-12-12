@@ -28,7 +28,21 @@ function client(dir, env) {
     });
 }
 
-test('agent-bridge reaches the hub through the local connector: create, send, wait, files, provenance', async () => {
+test('the CLI only offers files as message attachments', async () => {
+  const cli = client(tmpdir(), process.env);
+  const help = await cli('help', '--all');
+  assert.equal(help.code, 0);
+  assert.doesNotMatch(help.out, /\b(push|pull)\b/);
+  for (const name of ['new', 'send'])
+    assert.match(help.out, new RegExp('agent-bridge ' + name + ' .*--file'));
+  for (const name of ['push', 'pull']) {
+    const result = await cli(name);
+    assert.equal(result.code, 1);
+    assert.match(result.out, /agent-bridge help/);
+  }
+});
+
+test('agent-bridge reaches the hub through the local connector: create, send, wait, attachments, provenance', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-bridge-'));
   const hub = createHub({
     dataDir: join(dir, 'hub'),
@@ -145,12 +159,16 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     assert.deepEqual(response.args.answer, answer);
     assert.equal(hub.store.jobs({ session: 'question' }).length, 1);
 
+    const local = join(dir, 'notes.txt');
+    writeFileSync(local, 'bridge file\n');
     const created = await cli(
       'new',
       'test',
       'codex',
       '/work',
       '整理一下',
+      '--file',
+      local,
       '--permission',
       'auto-edit',
       '--wait',
@@ -165,15 +183,11 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     assert.deepEqual(job.args.from, { backend: 'claude', session: 'caller-1', device: 'test' });
 
     const ref = 'test/codex/' + session;
-    const local = join(dir, 'notes.txt');
-    writeFileSync(local, 'bridge file\n');
-    const pushed = await cli('push', ref, local);
-    assert.equal(pushed.code, 0, pushed.err);
-    const remote = pushed.out.trim();
+    const remote = job.args.files[0].path;
     assert.match(remote, /\.agent-web-attachments\/.+\/notes\.txt$/);
-    const pulled = await cli('pull', ref, remote, join(dir, 'back.txt'));
-    assert.equal(pulled.code, 0, pulled.err);
-    assert.equal(readFileSync(join(dir, 'back.txt'), 'utf8'), 'bridge file\n');
+    assert.equal(job.args.files[0].mime, 'text/plain');
+    const saved = await hub.devices.rpc('test', 'codex', 'readFile', { session, path: remote });
+    assert.deepEqual(Buffer.from(saved.data, 'base64'), readFileSync(local));
 
     // Files sent with a message: from the CLI (typed by extension) and from any
     // other caller that leaves the type out.
@@ -185,11 +199,19 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
       'ask',
       '--file',
       local,
+      '--file',
+      repo('docs/images/mobile.png'),
+      '--json',
       '--wait',
       '--timeout',
       '30',
     );
     assert.equal(withFile.code, 0, withFile.err);
+    const sent = hub.store.findJob(JSON.parse(withFile.out).task);
+    assert.deepEqual(
+      sent.args.files.map((f) => f.mime),
+      ['text/plain', 'image/png'],
+    );
     const { token } = JSON.parse(readFileSync(bridgeFile, 'utf8'));
     const bare = await (
       await fetch(`http://127.0.0.1:${port}/api/action`, {

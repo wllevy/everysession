@@ -40,7 +40,7 @@ export async function pause(ms = 3000) {
   remaining();
 }
 
-export async function call(path, data, raw = false) {
+export async function call(path, data) {
   for (let attempt = 0; ; attempt++) {
     let connection;
     try {
@@ -59,7 +59,6 @@ export async function call(path, data, raw = false) {
           ...(data ? { body: JSON.stringify(data) } : {}),
           signal: deadline ? AbortSignal.timeout(remaining()) : undefined,
         });
-        if (raw && res.ok) return res;
         const body = await res.json();
         if (res.ok) return body;
         if (!deadline || !(transient.has(body.code) || [502, 503, 504].includes(res.status)))

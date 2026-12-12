@@ -192,8 +192,10 @@ Agents launched by the connector inherit `agent-bridge` on their `PATH`. For ind
 agent-bridge sessions --search example
 agent-bridge show example123 --turns 3
 agent-bridge send example123 "Check the latest test results" --wait
+agent-bridge send example123 "Review this screenshot" --file screenshot.png
 ```
 
+- Attach images and documents to messages with `send --file` or `new --file`. Repeat `--file` for multiple attachments. Use `scp` to copy files and `rsync` to sync directories.
 - Use device/backend/ID, a full ID or a unique prefix of at least six characters for `<session>`. Use `show --all` for interjections and activity. Use `tasks --session <session> --json` for sender, turn and delivery details. The caller supplies the sender session for replies.
 - `send` returns a message ID. Receipts distinguish a new turn, steering, waiting for the next turn and waiting for an offline device. A submission can still be awaiting confirmation. Answer one blocking question with text or multiple questions with a JSON object keyed by question ID. Handle approvals and private input in the client.
 - `wait <task>` retrieves the matching turn and fails explicitly if it cannot verify the reply. Multiple messages can share a turn. `wait <session>` waits for idle. Background work can continue after either returns. Waits reconnect until the deadline. After a timeout, reuse the same ID.
