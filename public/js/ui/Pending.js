@@ -1,12 +1,12 @@
 import { t } from '../i18n/index.js';
 import { html, useState } from '../../vendor/preact-htm.mjs';
-import { guard, action } from '../store.js';
+import { guard, respond } from '../store.js';
 // A question or permission request the agent is blocked on.
-export function Pending({ target, action: pending, capability, kind }) {
+export function Pending({ target, action: pending, capability, kind, busy }) {
   const [answer, setAnswer] = useState(''),
-    [answers, setAnswers] = useState({}),
-    [busy, setBusy] = useState(false);
-  if (pending?.originClientOnly)
+    [answers, setAnswers] = useState({});
+  const submit = (answer) => guard(() => respond(target, pending, answer));
+  if (pending?.originClientOnly || (pending && pending.id == null))
     return html`<section class="pending-card">
       <strong>${t(pending.kind === 'input' ? 'awaitingYourAnswer' : 'awaitingApproval')}</strong>
       <p>${t('codexOriginClient')}</p>
@@ -20,12 +20,7 @@ export function Pending({ target, action: pending, capability, kind }) {
       <form
         onSubmit=${guard(async (e) => {
           e.preventDefault();
-          setBusy(true);
-          try {
-            await action(target, 'respond', { actionId: pending.id, answer: answers });
-          } finally {
-            setBusy(false);
-          }
+          await respond(target, pending, answers);
         })}
       >
         ${pending.questions.map(
@@ -46,7 +41,8 @@ export function Pending({ target, action: pending, capability, kind }) {
               )}
               <input
                 aria-label=${q.question}
-                type=${q.isSecret ? 'password' : 'text'}
+                type=${pending.isSecret || q.isSecret ? 'password' : 'text'}
+                autocomplete=${pending.isSecret || q.isSecret ? 'off' : undefined}
                 placeholder=${t('enterAnAnswer')}
                 value=${answers[q.id] || ''}
                 onInput=${(e) => setAnswers((current) => ({ ...current, [q.id]: e.target.value }))}
@@ -63,24 +59,14 @@ export function Pending({ target, action: pending, capability, kind }) {
     </section>`;
   if (pending?.kind === 'approval' && capability?.respond)
     return html`<section class="pending-card">
-      <strong>${pending.titleKey ? t(pending.titleKey) : pending.title}</strong>
+      <strong
+        >${pending.titleKey ? t(pending.titleKey) : pending.title || t('awaitingApproval')}</strong
+      >
       ${pending.text && html`<p>${pending.text}</p>`}
       <div class="pending-actions">
         ${pending.canApprove !== false &&
-        html`<button
-          onClick=${guard(() =>
-            action(target, 'respond', { actionId: pending.id, answer: 'accept' }),
-          )}
-        >
-          ${t('allowOnce')}
-        </button>`}
-        <button
-          onClick=${guard(() =>
-            action(target, 'respond', { actionId: pending.id, answer: 'decline' }),
-          )}
-        >
-          ${t('decline')}
-        </button>
+        html`<button disabled=${busy} onClick=${submit('accept')}>${t('allowOnce')}</button>`}
+        <button disabled=${busy} onClick=${submit('decline')}>${t('decline')}</button>
       </div>
     </section>`;
   const needsAnswer = (pending?.kind || kind) === 'input';
@@ -99,27 +85,15 @@ export function Pending({ target, action: pending, capability, kind }) {
     ${capability?.respond && pending
       ? html`<div class="pending-actions">
           ${!needsAnswer &&
-          html`<button
-              onClick=${guard(() =>
-                action(target, 'respond', { actionId: pending.id, answer: 'accept' }),
-              )}
-            >
-              ${t('allow')}</button
-            ><button
-              onClick=${guard(() =>
-                action(target, 'respond', { actionId: pending.id, answer: 'decline' }),
-              )}
-            >
-              ${t('decline')}
-            </button>`}<input
+          html`<button disabled=${busy} onClick=${submit('accept')}>${t('allow')}</button
+            ><button disabled=${busy} onClick=${submit('decline')}>${t('decline')}</button>`}<input
             aria-label=${t('enterAnAnswer')}
+            type=${pending.isSecret ? 'password' : 'text'}
+            autocomplete=${pending.isSecret ? 'off' : undefined}
             placeholder=${needsAnswer ? t('enterAnswersSeparatedBy') : t('customAnswer')}
             value=${answer}
             onInput=${(e) => setAnswer(e.target.value)}
-          /><button
-            disabled=${!answer.trim()}
-            onClick=${guard(() => action(target, 'respond', { actionId: pending.id, answer }))}
-          >
+          /><button disabled=${busy || !answer.trim()} onClick=${submit(answer)}>
             ${t('submit')}
           </button>
         </div>`

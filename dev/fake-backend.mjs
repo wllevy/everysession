@@ -67,7 +67,7 @@ export class Codex extends EventEmitter {
         status: {
           type: i === 6 ? 'notLoaded' : i === 1 || i === 2 || i === 5 ? 'active' : 'idle',
           activeFlags:
-            i === 2
+            i === 2 && !this.decided
               ? ['waitingOnApproval']
               : i === 5 && !this.answered
                 ? ['waitingOnUserInput']
@@ -125,7 +125,7 @@ export class Codex extends EventEmitter {
                 { id: 'note', question: this.copy.note },
               ],
             }
-          : id === 'approval'
+          : id === 'approval' && !this.decided
             ? {
                 id: 'demo-action',
                 kind: 'approval',
@@ -258,7 +258,8 @@ export class Codex extends EventEmitter {
     if (this.sent) this.sent.turn.status = 'interrupted';
   }
   async respond(id, actionId, answer) {
-    this.answered = answer;
+    if (id === 'approval') this.decided = answer;
+    else this.answered = answer;
     this.emit('notification', { params: { threadId: id } });
     return { ok: true };
   }

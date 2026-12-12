@@ -14,6 +14,7 @@ import {
 import { targetKey } from './router.js';
 import { trailingThrottle } from './rate-limit.js';
 import { stateOf, isActive } from './session-state.js';
+import { decisionChanged } from './inbox.js';
 let source,
   poll,
   liveUpdates,
@@ -47,6 +48,7 @@ export async function connectEvents() {
       if (!s.route.session || document.hidden || !row) return;
       if (
         !live ||
+        decisionChanged(row, live) ||
         row.updatedAt !== live.thread.updatedAt ||
         stateOf(row) !== stateOf(live.thread) ||
         (row.unread && row.finishedAt !== view.finishedAt)

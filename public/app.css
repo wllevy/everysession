@@ -1078,6 +1078,12 @@ button.shortcut-agent {
   overflow-y: auto;
   padding: 36px max(24px, calc((100% - 840px) / 2)) 28px;
 }
+.inbox-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 .inbox-header p {
   margin-top: 4px;
 }
@@ -1169,6 +1175,91 @@ button.shortcut-agent {
 }
 .reason.running {
   color: var(--running);
+}
+.inbox-row-main .decision-session,
+.inbox-row-main .decision-note {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.decision-session {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-row-main .decision-note {
+  color: var(--attention);
+  margin-top: 3px;
+}
+.decision-row {
+  padding: 13px 8px;
+}
+.decision-row > svg {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.decision-row .inbox-row-main strong {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.decision-row .reason {
+  background: var(--attention-bg);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+.decision-row .inbox-row-side {
+  gap: 4px;
+}
+.inbox-row-main small,
+.inbox-row-side time {
+  color: var(--text-2);
+}
+.review-start,
+.review-next,
+.review-strip button,
+.review-strip a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.review-start {
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.review-next {
+  font-size: 12px;
+  border: 0;
+  color: var(--attention);
+  background: var(--attention-bg);
+  padding: 4px 8px;
+  margin-inline: 4px;
+}
+.review-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 16px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  gap: 8px;
+  color: var(--text-2);
+  text-align: center;
+}
+.review-strip a,
+.review-strip button {
+  color: var(--text);
+  min-height: 32px;
+}
+.review-strip button {
+  padding: 2px 8px;
 }
 .inbox-footer {
   display: flex;
@@ -1624,7 +1715,16 @@ summary {
 .composer-area {
   padding-top: 6px;
 }
+.composer-hint.warning {
+  color: var(--attention);
+}
+.composer-hint > svg {
+  flex-shrink: 0;
+}
 .composer-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-2);
   font-size: 12px;
   margin: 0 4px 6px;
@@ -2436,6 +2536,74 @@ summary {
   .app-shell {
     padding-top: env(safe-area-inset-top);
   }
+  .has-inbox .sidebar {
+    display: none;
+  }
+  .inbox-link,
+  .inbox-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    font-size: 14px;
+    color: var(--text);
+  }
+  .inbox-link {
+    border-radius: 7px;
+    background: var(--bg-subtle);
+    padding: 0 10px;
+    font-weight: 500;
+  }
+  .inbox {
+    min-width: 0;
+    padding: 4px 16px max(18px, env(safe-area-inset-bottom));
+  }
+  .inbox-header h1 {
+    font-size: 24px;
+    margin-top: 6px;
+  }
+  .inbox-section {
+    margin-top: 20px;
+  }
+  .inbox-section > header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .inbox-row {
+    gap: 10px;
+    padding-inline: 0;
+  }
+  .decision-row > svg {
+    display: none;
+  }
+  .decision-row .inbox-row-main strong {
+    font-size: 15px;
+  }
+  .decision-row .inbox-row-main small {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .decision-row .inbox-row-side {
+    align-self: flex-start;
+  }
+  .review-next {
+    margin-inline: 2px;
+    min-height: 36px;
+  }
+  .review-strip {
+    padding: 1px 8px;
+  }
+  .review-strip button,
+  .review-strip a,
+  .review-start,
+  .pending-actions button,
+  .pending-card form button {
+    min-height: 40px;
+  }
+  .review-strip button {
+    border: 0;
+    background: transparent;
+  }
   .is-overview .workspace,
   .has-session .sidebar {
     display: none;
@@ -2518,6 +2686,10 @@ summary {
   }
   .session-meta {
     gap: 8px;
+  }
+  .session-meta > span:not(.state-badge) {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .meta-path {
     display: none;

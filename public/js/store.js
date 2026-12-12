@@ -3,6 +3,7 @@ import { useEffect, useState, useRef } from '../vendor/preact-htm.mjs';
 import { api } from './api.js';
 import { parseRoute, routeTo, targetKey } from './router.js';
 import { prependHistory, keepAgedTurns } from './timeline.js';
+import { reviewItems, remainingReview, decisionChanged } from './inbox.js';
 import { taskState, activeTask } from './task-state.js';
 import { sessionFilter, selectedAgentKinds } from './selectors.js';
 import { agentOptions } from './agents.js';
@@ -33,6 +34,8 @@ let state = {
   rows: cachedIndex?.rows || [],
   synced: false,
   tasks: [],
+  review: null,
+  responding: {},
   route: parseRoute(location.hash, location.pathname),
   views: {},
   toasts: [],
@@ -360,8 +363,63 @@ export async function loadHistory(target, more = false) {
     toast(e.message, true);
   }
 }
+async function verifyLive(target) {
+  viewPatch(target, { checking: true });
+  try {
+    await loadLive(target);
+  } finally {
+    viewPatch(target, { checking: false });
+  }
+}
 export async function openSession(target) {
-  await Promise.all([loadLive(target), loadHistory(target)]);
+  await Promise.all([verifyLive(target), loadHistory(target)]);
+}
+export function startReview() {
+  const [current, ...rest] = reviewItems(state);
+  if (!current) return;
+  setState({ review: { origin: routeTo(state.route), current, rest } });
+  location.hash = routeTo(current.target);
+}
+export function advanceReview() {
+  if (!state.review) return;
+  const [current, ...rest] = remainingReview(state);
+  const origin = state.review.origin;
+  setState({ review: current ? { origin, current, rest } : null });
+  location.replace(current ? routeTo(current.target) : origin);
+}
+
+export async function respond(target, pending, answer, id) {
+  const key = targetKey(target);
+  if (state.responding[key]) throw Error(t('stillProcessingCheckTheQueue'));
+  const review = state.review,
+    view = state.views[key],
+    row = state.rows.find((r) => targetKey(r) === key);
+  if (
+    pending.id == null ||
+    pending.id !== view?.live?.pendingAction?.id ||
+    view.checking ||
+    view.cached ||
+    view.error ||
+    decisionChanged(row, view.live)
+  )
+    throw Error(t('verifySession'));
+  setState({ responding: { ...state.responding, [key]: true } });
+  try {
+    await action(target, 'respond', { actionId: pending.id, answer }, id);
+    if (
+      review &&
+      state.review === review &&
+      targetKey(state.route) === key &&
+      !state.route.panel &&
+      targetKey(review.current.target) === key &&
+      review.current.id === String(pending.id)
+    )
+      advanceReview();
+  } finally {
+    const responding = { ...state.responding };
+    delete responding[key];
+    setState({ responding });
+  }
 }
 export async function action(
   target,
@@ -388,10 +446,13 @@ export async function action(
     const check = () => {
       const t = state.tasks.find((t) => t.id === id);
       if (!t) return;
-      if (t.hubState === 'done') {
+      if (t.hubState === 'done' && !['error', 'uncertain', 'cancelled'].includes(t.deviceState)) {
         cleanup();
         resolve(t);
-      } else if (['error', 'uncertain', 'removed'].includes(t.hubState)) {
+      } else if (
+        ['error', 'uncertain', 'removed'].includes(t.hubState) ||
+        ['error', 'uncertain', 'cancelled'].includes(t.deviceState)
+      ) {
         cleanup();
         reject(Error(errorText(t) || taskState(t).label));
       }
@@ -413,8 +474,9 @@ export async function action(
     delete views[targetKey(target)];
     setState({ views });
     if (targetKey(state.route) === targetKey(target)) location.hash = '#/';
-  } else if (target.session) void loadLive(target);
-  void syncIndex();
+  } else if (method === 'respond') void verifyLive(target);
+  else if (target.session) void loadLive(target);
+  void guard(syncIndex)();
   return result;
 }
 export async function togglePin(target) {
@@ -452,6 +514,10 @@ window.addEventListener('hashchange', () => {
     changed = targetKey(route) !== targetKey(state.route);
   if (!route.panel || changed) panelPushed = false;
   else if (!state.route.panel) panelPushed = true;
-  setState({ route, menu: null });
+  const review =
+    state.review && targetKey(state.review.current.target) === targetKey(route)
+      ? state.review
+      : null;
+  setState({ route, menu: null, review });
   if (route.session && changed) void openSession(route);
 });

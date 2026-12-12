@@ -6,15 +6,20 @@ import {
   useStore,
   guard,
   loadLive,
+  syncStatus,
+  syncIndex,
   togglePin,
   openNewSession,
   toast,
   showPanel,
+  startReview,
+  advanceReview,
 } from '../store.js';
 import { targetKey, routeTo } from '../router.js';
 import { shortPath, listDate } from '../format.js';
 import { pendingTasks, sessionTasks } from '../selectors.js';
 import { stateOf, isActive, needsYou, stateLabel } from '../session-state.js';
+import { reviewItems, remainingReview, decisionChanged } from '../inbox.js';
 import { Icon, IconButton } from '../icons.js';
 import { Menu, MenuItem, MenuSeparator } from './Menu.js';
 import { Timeline } from './Timeline.js';
@@ -95,6 +100,10 @@ function SessionMenu({
 export function Session() {
   const s = useStore((s) => ({
       route: s.route,
+      rows: s.rows,
+      devices: s.devices,
+      review: s.review,
+      responding: !!s.responding[targetKey(s.route)],
       view: s.views[targetKey(s.route)],
       row: s.rows.find((r) => targetKey(r) === targetKey(s.route)),
       device: s.devices.find((d) => d.id === s.route.device),
@@ -114,12 +123,23 @@ export function Session() {
       : 'idle';
   const pinned = s.pins.some((p) => targetKey(p) === targetKey(target)),
     pending = pendingTasks(s.tasks, target).length,
-    offline = device && !device.online,
-    stale = offline || view.cached || view.error;
+    offline = !device?.online,
+    stale = offline || view.cached || view.error || decisionChanged(row, view.live),
+    checking = view.checking || (!thread && !view.error && !offline),
+    readOnly = thread?.readOnly || (!thread && row?.readOnly),
+    unavailable = !offline && !capability,
+    review = s.review && targetKey(s.review.current.target) === targetKey(target) ? s.review : null,
+    remaining = review ? remainingReview(s).length : reviewItems(s).length,
+    back = review?.origin || (target.fromInbox ? '#/inbox' : '#/'),
+    hasDecision = needsYou(state) || !!view.live?.pendingAction;
   const cwd = thread?.cwd || row?.cwd;
   return html`<main class="session-main">
     <header class="session-header">
-      <a class="icon-button mobile-only" href="#/" aria-label=${t('backToSessions')}>
+      <a
+        class="icon-button mobile-only"
+        href=${back}
+        aria-label=${t(review ? 'returnToStart' : target.fromInbox ? 'inbox' : 'backToSessions')}
+      >
         <${Icon} name="back" size=${20} />
       </a>
       <div class="session-heading">
@@ -169,6 +189,11 @@ export function Session() {
         active=${pinned}
         onClick=${guard(() => togglePin(target))}
       />
+      ${!review &&
+      remaining > 0 &&
+      html`<button type="button" class="review-next" onClick=${startReview}>
+        ${t('reviewNext')}<${Icon} name="chevron" size=${14} />
+      </button>`}
       <${SessionMenu}
         target=${target}
         pinned=${pinned}
@@ -178,9 +203,21 @@ export function Session() {
         archived=${thread?.archived ?? row?.archived}
         active=${isActive(state)}
         offline=${offline}
-        readOnly=${thread?.readOnly}
+        readOnly=${readOnly}
       />
     </header>
+    ${review &&
+    html`<nav class="review-strip" aria-label=${t('reviewMode')}>
+      <a href=${review.origin}
+        ><${Icon} name="back" size=${15} />${t(
+          review.origin.startsWith('#/s/') ? 'originalSession' : 'inbox',
+        )}</a
+      >
+      <span role="status">${t('reviewRemaining', { count: remaining + 1 })}</span>
+      <button type="button" disabled=${!!s.responding} onClick=${advanceReview}>
+        ${t(remaining ? 'skipRequest' : 'endReview')}<${Icon} name="chevron" size=${14} />
+      </button>
+    </nav>`}
     <${Timeline}
       key=${targetKey(target)}
       target=${target}
@@ -193,31 +230,50 @@ export function Session() {
       <${TaskList} target=${target} />
       ${view.live?.permissionNotice &&
       html`<p class="pending-card" role="status">${errorText(view.live.permissionNotice)}</p>`}
-      ${!thread?.readOnly &&
-      (view.live?.pendingAction || needsYou(state)) &&
+      ${!readOnly &&
+      !unavailable &&
+      !stale &&
+      !checking &&
+      hasDecision &&
       html`<${Pending}
         key=${view.live?.pendingAction?.id || 'pending'}
         target=${target}
         action=${view.live?.pendingAction}
+        busy=${s.responding}
         kind=${state === 'input' ? 'input' : 'approval'}
         capability=${capability}
       />`}
-      ${thread?.readOnly
+      ${unavailable
         ? html`<p class="pending-card" role="status">
-            ${errorText({
-              code: agentDetails(capability || target.backend).readOnlyCode || 'sessionReadOnly',
-            })}
+            ${t('agentMissing')}
+            <button
+              onClick=${guard(async () => {
+                await syncStatus();
+                await loadLive(target, true);
+              })}
+            >
+              ${t('refresh')}
+            </button>
           </p>`
-        : html`<${Composer}
-            key=${targetKey(target)}
-            target=${target}
-            thread=${thread}
-            online=${device?.online}
-            running=${isActive(state)}
-            nativeInput=${thread?.canSteer ?? capability?.nativeInput}
-            pending=${view.live?.pendingAction}
-            capability=${capability}
-          />`}
+        : readOnly
+          ? html`<p class="pending-card" role="status">
+              ${errorText({
+                code: agentDetails(capability || target.backend).readOnlyCode || 'sessionReadOnly',
+              })}
+            </p>`
+          : html`<${Composer}
+              key=${targetKey(target)}
+              target=${target}
+              thread=${thread}
+              online=${device?.online}
+              running=${isActive(state)}
+              stale=${!!stale}
+              checking=${checking}
+              responding=${s.responding}
+              onRefresh=${guard(() => Promise.all([syncIndex(), loadLive(target, true)]))}
+              pending=${view.live?.pendingAction}
+              capability=${capability}
+            />`}
     </div>
   </main>`;
 }

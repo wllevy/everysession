@@ -5,6 +5,7 @@ import { html, useState, useEffect, useRef } from '../../vendor/preact-htm.mjs';
 import { upload } from '../api.js';
 import {
   action,
+  respond,
   guard,
   toast,
   saved,
@@ -16,7 +17,7 @@ import {
 import { routeTo, targetKey } from '../router.js';
 import { Icon, IconButton } from '../icons.js';
 import { effortLabel, speedLabel, contextUsage } from '../settings.js';
-import { answerableQuestion } from '../session-state.js';
+import { delivery } from '../inbox.js';
 import { pastedFiles } from '../paste.js';
 export function useDraft(target) {
   const key = 'draft:' + targetKey(target),
@@ -37,7 +38,18 @@ export function useDraft(target) {
   return [draft, change];
 }
 const touch = matchMedia('(hover: none)');
-export function Composer({ target, thread, online, running, nativeInput, pending, capability }) {
+export function Composer({
+  target,
+  thread,
+  online,
+  running,
+  stale,
+  checking,
+  responding,
+  onRefresh,
+  pending,
+  capability,
+}) {
   const warning = useStore((s) => browserPreference(s, 'contextWarning'));
   const [draft, change] = useDraft(target),
     [busy, setBusy] = useState(false),
@@ -56,20 +68,24 @@ export function Composer({ target, thread, online, running, nativeInput, pending
     el.style.height = 'auto';
     el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + 'px';
   }, [draft.text, expanded]);
-  const question = draft.files.length ? null : answerableQuestion(pending, capability);
+  const { hint, question, blocked } = delivery({
+    online,
+    capability,
+    thread,
+    pending,
+    stale,
+    checking,
+    running,
+    files: draft.files.length,
+  });
+  const disabled = busy || uploading || !hasContent || blocked || !!(responding && question);
   const send = guard(async () => {
-    if (busy || !hasContent) return;
+    if (disabled) return;
     setBusy(true);
     const id = draft.requestId || crypto.randomUUID();
     change({ requestId: id });
     try {
-      if (question)
-        await action(
-          target,
-          'respond',
-          { actionId: pending.id, answer: { [question.id]: draft.text.trim() } },
-          id,
-        );
+      if (question) await respond(target, pending, { [question.id]: draft.text.trim() }, id);
       else await action(target, 'send', { text: draft.text, files: draft.files }, id);
       change({ text: '', files: [], requestId: null });
     } finally {
@@ -97,7 +113,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
   // A pasted screenshot or image file becomes an attachment, like one picked.
   const paste = (e) => {
     const files = pastedFiles(e.clipboardData);
-    if (!files.length || !online) return;
+    if (!files.length || !online || blocked) return;
     e.preventDefault();
     void uploadFiles(files);
   };
@@ -110,21 +126,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
     setConfirm(0);
     await action(target, 'stop');
   });
-  // What a send does is in the placeholder; this line is only for surprises.
-  const hint = !online
-    ? t('offlineMessageQueue')
-    : !question && pending?.questions?.length > 1 && pending.isBlocking !== false
-      ? t('answerFirst')
-      : !running && thread?.openInTerminal
-        ? t('terminalSessionHint')
-        : '';
-  const placeholder = question
-    ? t('enterAnAnswer2')
-    : running
-      ? nativeInput
-        ? t('addToTheCurrentTurn')
-        : t('queueAMessageForTheNextTurn')
-      : t('continueThisSession');
+  const placeholder = question ? t('enterAnAnswer2') : t('continueThisSession');
   const model = [
     thread?.model,
     effortLabel(thread, capability || target.backend),
@@ -134,7 +136,21 @@ export function Composer({ target, thread, online, running, nativeInput, pending
     .join(' · ');
   const context = contextUsage(thread, warning);
   return html`<div class="composer-area">
-    ${hint && html`<p class="composer-hint">${hint}</p>`}
+    <div
+      class=${'composer-hint' + (blocked || !online ? ' warning' : '')}
+      role="status"
+      id="delivery-hint"
+    >
+      <${Icon}
+        name=${!online || hint === 'sendNextTurn' ? 'queue' : blocked ? 'info' : 'send'}
+        size=${13}
+      />
+      <span>${t(hint)}</span>
+      ${online &&
+      stale &&
+      !checking &&
+      html`<button type="button" class="text-button" onClick=${onRefresh}>${t('refresh')}</button>`}
+    </div>
     <div
       ref=${box}
       class=${'composer' + (expanded ? ' expanded' : '')}
@@ -168,6 +184,8 @@ export function Composer({ target, thread, online, running, nativeInput, pending
         ref=${input}
         id="prompt"
         aria-label=${t('sendAPrompt')}
+        aria-describedby="delivery-hint"
+        disabled=${hint === 'answerPrivately' || (blocked && pending?.kind === 'input')}
         placeholder=${placeholder}
         value=${draft.text}
         onInput=${(e) => change({ text: e.target.value, requestId: null })}
@@ -188,7 +206,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
             name="attach"
             className="attach-button"
             label=${uploading ? t('uploading2') : t('attachFile')}
-            disabled=${!online || uploading}
+            disabled=${!online || uploading || blocked}
             onClick=${() => file.current.click()}
           />
           <a
@@ -208,7 +226,7 @@ export function Composer({ target, thread, online, running, nativeInput, pending
               ? capability?.executionMode
               : null}
             running=${running}
-            disabled=${!online || !thread}
+            disabled=${!online || stale || checking || !thread}
             onChange=${guard(async (execution) => {
               await action(target, 'permission', { execution }, undefined, { quiet: true });
               if (running) toast(t('permissionNextTurn'));
@@ -225,6 +243,10 @@ export function Composer({ target, thread, online, running, nativeInput, pending
         </div>
         <div class="tools-right">
           ${running &&
+          online &&
+          !stale &&
+          !checking &&
+          !thread?.openInTerminal &&
           html`<button
             type="button"
             class=${'stop-button' + (confirm ? ' confirm' : '')}
@@ -238,7 +260,8 @@ export function Composer({ target, thread, online, running, nativeInput, pending
             aria-label=${t('send')}
             title=${t('sendCtrlEnter')}
             onClick=${send}
-            disabled=${busy || uploading || !hasContent}
+            disabled=${disabled}
+            aria-describedby="delivery-hint"
           >
             <${Icon} name="send" size=${17} />
           </button>

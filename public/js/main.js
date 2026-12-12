@@ -35,7 +35,7 @@ function App() {
     return html`<${SettingsPage} route=${s.route} /><${StatusNotices} /><${Toasts} />`;
   return html`<div
       class=${'app-shell ' +
-      (s.route.session ? 'has-session' : 'is-overview') +
+      (s.route.session ? 'has-session' : s.route.inbox ? 'has-inbox' : 'is-overview') +
       (s.route.panel ? ' has-panel' : '')}
     >
       <${Sidebar} />

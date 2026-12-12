@@ -11,7 +11,13 @@ import {
 } from '../shared/settings-policy.mjs';
 import { imageType } from '../public/js/file-types.js';
 import { SessionControls, trashSession } from '../connector/session-controls.mjs';
-import { indexRow, projectLive, projectTurn, projectItem } from '../shared/project.mjs';
+import {
+  decisionFields,
+  indexRow,
+  projectLive,
+  projectTurn,
+  projectItem,
+} from '../shared/project.mjs';
 const MAX_FILE = 20 * 1024 * 1024;
 const SKIP = new Set(['node_modules', '__pycache__', 'site-packages', 'dist-packages']);
 // Agents write paths relative to the subdirectory they worked in. Finds the
@@ -230,20 +236,31 @@ export class Backend {
             ),
         )),
       );
-    if (this.canRespond)
-      for (const row of rows.filter((r) => r.status.type === 'active').slice(0, 5)) {
-        try {
-          const pending = (await this.snapshot(row.id)).pendingAction;
-          if (pending) row.attention = pending.kind === 'input' ? 'input' : 'approval';
-        } catch {}
-      }
+    if (this.canRespond) {
+      // Keep the fallback probe for clients without flags. Explicit requests
+      // must remain actionable even if they fall outside that small window.
+      const active = rows.filter((r) => r.status.type === 'active' || r.attention);
+      const check = active.filter((row, i) => i < 5 || row.attention);
+      for (let i = 0; i < check.length; i += 4)
+        await Promise.all(check.slice(i, i + 4).map((row) => this.addDecision(row)));
+    }
     return { rows, complete: true };
+  }
+  async addDecision(row) {
+    try {
+      const { pendingAction } = await this.snapshot(row.id);
+      Object.assign(row, decisionFields(pendingAction));
+    } catch {
+      // Keep the flag from the list even if details temporarily fail.
+    }
+    return row;
   }
   // A row for one session, pushed when its local files change.
   async row(id, thread) {
     if (this.controls.get(id).deleted) return null;
     thread ??= await this.readThread(id);
-    return indexRow(this.controlledThread(await this.threadState(this.prepareThread(thread))));
+    const row = indexRow(this.controlledThread(await this.threadState(this.prepareThread(thread))));
+    return this.canRespond && row.attention ? this.addDecision(row) : row;
   }
   async liveSnapshot(session) {
     const snap = await this.snapshot(session, { activity: true });

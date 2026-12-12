@@ -173,12 +173,7 @@ export function createSessions({ store, devices, emit, browsers }) {
       const value = { data, syncedAt: Date.now() };
       if (method === 'live') {
         if (pending.stale) return { ...withState(value), cached: true };
-        const row = {
-          ...indexRow(data.thread),
-          ...(data.pendingAction
-            ? { attention: data.pendingAction.kind === 'input' ? 'input' : 'approval' }
-            : {}),
-        };
+        const row = indexRow(data.thread, data.pendingAction);
         refreshes.get(key(device, backend))?.overrides.set(row.id, row);
         const delta = store.saveSessions(device, backend, [row]);
         value.finishedAt = completion();

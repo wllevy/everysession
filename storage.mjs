@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, statSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { sessionState, isActive } from './public/js/session-state.js';
+import { sessionState, isActive, needsYou } from './public/js/session-state.js';
 // Removal tombstones let clients sync the index incrementally; older clients reload it.
 const REMOVAL_RETENTION = 30 * 86400000;
 // A completion also serves as the acknowledgement version, even for two
@@ -12,6 +12,20 @@ const nextFinish = (row, now) => Math.max(now, (row.viewedAt || 0) + 1, (row.fin
 const terminalDevice = "'completed','failed','interrupted','cancelled','legacy'";
 const finishedJob = `(state='removed' OR (state='done' AND (method!='send' OR device_state IN (${terminalDevice}))))`;
 const activeJob = `(state!='removed' AND COALESCE(device_state,'')!='cancelled' AND ((method='send' AND COALESCE(device_state,'') NOT IN (${terminalDevice})) OR (method!='send' AND state!='done')))`;
+// Count waiting time from when the Hub first observed this particular
+// request. File timestamps can change while the user is still deciding.
+function inboxFields(row, state, old, now) {
+  const fields = {};
+  if (row.readOnly) fields.readOnly = true;
+  if (row.openInTerminal) fields.openInTerminal = true;
+  if (needsYou(state)) {
+    const prior = old?.inbox && JSON.parse(old.inbox);
+    const same = old?.state === state && prior?.decision?.id === row.decision?.id;
+    fields.waitingSince = (same && prior?.waitingSince) || now;
+    if (row.decision) fields.decision = row.decision;
+  }
+  return Object.keys(fields).length ? JSON.stringify(fields) : null;
+}
 function decodeDeviceError(value) {
   if (!value?.startsWith('{')) return value;
   try {
@@ -183,6 +197,17 @@ export class Storage {
         PRAGMA user_version=5;
         COMMIT;`);
       this.resetIndexEpoch();
+    }
+    if (version < 6) {
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(sessions)')
+          .all()
+          .some((c) => c.name === 'inbox')
+      )
+        this.db.exec('ALTER TABLE sessions ADD COLUMN inbox TEXT');
+      this.resetIndexEpoch();
+      this.db.exec('PRAGMA user_version=6');
     }
   }
   rememberDevice(id, info) {
@@ -589,6 +614,7 @@ export class Storage {
       unread: r.state === 'idle' && (r.finishedAt || 0) > (r.viewedAt || 0),
       status: { type: r.status, activeFlags: flags, ...(r.derived ? { derived: true } : {}) },
       attention: r.attention,
+      ...(r.inbox && JSON.parse(r.inbox)),
     };
   }
   sessions(device, backend) {
@@ -656,7 +682,8 @@ export class Storage {
       if (gone.has(r.id)) continue;
       const old = complete ? previous.get(r.id) : lookup.get(device, backend, r.id),
         flags = JSON.stringify(r.status.activeFlags || []),
-        state = sessionState(r);
+        state = sessionState(r),
+        inbox = inboxFields(r, state, old, now);
       const changed =
         !old ||
         ['title', 'updatedAt', 'model', 'effort', 'attention', 'execution'].some(
@@ -669,8 +696,9 @@ export class Storage {
         old.status !== r.status.type ||
         old.flags !== flags ||
         !!old.derived !== !!r.status.derived ||
-        old.state !== state;
-      if (changed) changes.push({ r, old, flags, state });
+        old.state !== state ||
+        old.inbox !== inbox;
+      if (changed) changes.push({ r, old, flags, state, inbox });
     }
     if (complete) {
       const ids = new Set(wanted.map((r) => r.id));
@@ -681,12 +709,12 @@ export class Storage {
     this.reserve(Buffer.byteLength(JSON.stringify(changes.map((c) => c.r))) + 4096);
     this.transaction(() => {
       const insert = this.db.prepare(
-        'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state,execution,archived) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
+        'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state,execution,archived,inbox) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
       );
       const restore = this.db.prepare(
         'DELETE FROM session_removals WHERE device=? AND backend=? AND id=?',
       );
-      for (const { r, old, flags, state } of changes) {
+      for (const { r, old, flags, state, inbox } of changes) {
         if (!old) restore.run(device, backend, r.id);
         const saved = insert.get(
           device,
@@ -712,6 +740,7 @@ export class Storage {
           state,
           r.execution ?? null,
           Number(!!r.archived),
+          inbox,
         );
         rows.push(this.row(saved));
       }

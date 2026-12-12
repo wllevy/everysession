@@ -297,6 +297,10 @@ export function Sidebar() {
       </p>`}
     </nav>
     <footer class="sidebar-footer">
+      <a class="mobile-only inbox-link" href="#/inbox">
+        <${Icon} name="inbox" size=${17} />${t('inbox')}
+        ${s.rows.filter((r) => !r.archived && needsYou(stateOf(r))).length || ''}
+      </a>
       <button type="button" class="device-summary" onClick=${() => setState({ devicePopup: true })}>
         <span class=${'status-dot ' + (online ? 'online' : '')}></span>
         ${t('onlineDevices', { online, total: s.devices.length })}

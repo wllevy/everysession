@@ -38,5 +38,10 @@ export function answerableQuestion(pending, capability) {
   const questions = pending?.questions;
   if (!pending || !capability?.respond || pending.kind !== 'input' || pending.isBlocking === false)
     return null;
-  return questions?.length === 1 ? questions[0] : null;
+  return questions?.length === 1 &&
+    !pending.isSecret &&
+    !questions[0].isSecret &&
+    !pending.originClientOnly
+    ? questions[0]
+    : null;
 }

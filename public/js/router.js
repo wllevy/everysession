@@ -22,14 +22,17 @@ export function parseRoute(hash, pathname = '/') {
       };
     }
     const [path, query = ''] = (hash || '#/').replace(/^#/, '').split('?');
+    if (path === '/inbox') return { inbox: true };
     const parts = path.split('/');
     if (parts[1] !== 's' || parts.length !== 5) return {};
     const [device, backend, session] = parts.slice(2).map(decodeURIComponent);
-    const panel = new URLSearchParams(query).get('panel');
+    const params = new URLSearchParams(query),
+      panel = params.get('panel');
     return {
       device,
       backend,
       session,
+      ...(params.get('from') === 'inbox' && { fromInbox: true }),
       ...(['files', 'queue', 'settings', 'quota', 'info'].includes(panel) ? { panel } : {}),
     };
   } catch {
@@ -37,10 +40,14 @@ export function parseRoute(hash, pathname = '/') {
   }
 }
 export function routeTo(t, panel) {
+  if (t?.inbox) return '#/inbox';
+  const params = new URLSearchParams();
+  if (panel) params.set('panel', panel);
+  if (t?.fromInbox) params.set('from', 'inbox');
   return t?.session
     ? '#/s/' +
         [t.device, t.backend, t.session].map(encodeURIComponent).join('/') +
-        (panel ? '?panel=' + panel : '')
+        (params.size ? '?' + params : '')
     : '#/';
 }
 export const targetKey = (t) => JSON.stringify([t.device, t.backend, t.session || t.id]);

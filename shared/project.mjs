@@ -35,7 +35,33 @@ export function threadMeta(t) {
     context: t.context || undefined,
   };
 }
-export function indexRow(t) {
+// The index is persisted in the browser. Keep command arguments, answers,
+// options and secret prompts in the detail view only.
+export function decisionFields(pending) {
+  if (!pending) return {};
+  const input = pending.kind === 'input',
+    questions = pending.questions || [];
+  const secret = pending.isSecret || questions.some((q) => q.isSecret);
+  const titleKey = ['pendingCommandApproval', 'pendingFileApproval'].includes(pending.titleKey)
+    ? pending.titleKey
+    : !input && pending.titleKey === 'awaitingApproval'
+      ? 'toolCall'
+      : null;
+  const label = secret ? '' : input ? questions[0]?.question : pending.title;
+  return {
+    attention: input ? 'input' : 'approval',
+    decision: {
+      ...(pending.id != null && { id: String(pending.id) }),
+      ...(pending.originClientOnly && { originClientOnly: true }),
+      ...(pending.canApprove === false && { declineOnly: true }),
+      ...(secret && { secret: true }),
+      ...(questions.length && { questionCount: questions.length }),
+      ...(titleKey && { titleKey }),
+      ...(label && { summary: clip(label, 120).replace(/\s+/g, ' ').trim() }),
+    },
+  };
+}
+export function indexRow(t, pending) {
   const meta = threadMeta(t);
   return {
     id: meta.id,
@@ -54,6 +80,9 @@ export function indexRow(t) {
       : meta.status.activeFlags.includes('waitingOnApproval')
         ? 'approval'
         : null,
+    ...(meta.readOnly && { readOnly: true }),
+    ...(meta.openInTerminal && { openInTerminal: true }),
+    ...decisionFields(pending),
   };
 }
 export function projectItem(item, details = false) {

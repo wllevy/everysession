@@ -7,7 +7,8 @@ import vm from 'node:vm';
 import { createSessions } from '../hub/sessions.mjs';
 import { cacheModels } from '../backends/transport.mjs';
 import { findBelow } from '../backends/base.mjs';
-import { parseRoute, targetKey } from '../public/js/router.js';
+import { reviewItems, remainingReview, decisionChanged } from '../public/js/inbox.js';
+import { parseRoute, routeTo, targetKey } from '../public/js/router.js';
 import { sessionFilter } from '../public/js/selectors.js';
 import { readSidebarPreferences } from '../public/js/sidebar-preferences.js';
 import { prependHistory, keepAgedTurns } from '../public/js/timeline.js';
@@ -69,6 +70,10 @@ function browserStore() {
   let answer;
   const context = {
     parseRoute,
+    routeTo,
+    reviewItems,
+    remainingReview,
+    decisionChanged,
     targetKey,
     sessionFilter,
     readSidebarPreferences,
@@ -79,7 +84,12 @@ function browserStore() {
         answer = resolve;
       }),
     localStorage: { getItem: () => null, removeItem() {}, setItem() {} },
-    location: { hash: '#/' },
+    location: {
+      hash: '#/',
+      replace(hash) {
+        this.hash = hash;
+      },
+    },
     window: { addEventListener() {} },
     document: { hidden: true },
     setTimeout,
@@ -92,7 +102,7 @@ function browserStore() {
     .replace(/^export /gm, '');
   vm.runInContext(
     source +
-      '\nglobalThis.store = { getState,setState,syncIndex,mergeIndex,markViewed,loadLive,loadHistory,receiveRead,flushIndex };',
+      '\nglobalThis.store = { getState,setState,syncIndex,mergeIndex,markViewed,loadLive,loadHistory,receiveRead,flushIndex,startReview,advanceReview,respond };',
     context,
   );
   return { context, store: context.store, answer: (value) => answer(value) };
@@ -363,4 +373,72 @@ test('fast reads skip disk fallback and a shared offline result loads the cache 
   } finally {
     sessions.close();
   }
+});
+
+test('review advances only after acknowledgement, skips a lost device and returns to the original session', async () => {
+  const { store, context } = browserStore();
+  const origin = { device: 'a', backend: 'b', session: 'original' };
+  const devices = ['a', 'b', 'c'].map((id) => ({
+    id,
+    online: true,
+    backends: [{ id: 'b', respond: true }],
+  }));
+  const rows = devices.map((d, i) => ({
+    device: d.id,
+    backend: 'b',
+    id: 'same',
+    state: 'approval',
+    waitingSince: i + 1,
+    decision: { id: 'request' },
+  }));
+  store.setState({ route: origin, devices, rows });
+  store.startReview();
+  const first = parseRoute(context.location.hash);
+  assert.equal(first.device, 'a');
+  const pending = { id: 'request' };
+  const key = targetKey(first);
+  const live = { pendingAction: pending };
+  context.t = (key) => key;
+  store.setState({ route: first, views: { [key]: { live, cached: true } } });
+  await assert.rejects(store.respond(first, pending, 'accept', 'cached'), /verifySession/);
+  store.setState({ views: { [key]: { live } } });
+  rows[0].decision = { id: 'another' };
+  await assert.rejects(store.respond(first, pending, 'accept', 'stale'), /verifySession/);
+  rows[0].decision = { id: 'request' };
+  context.api = async () => {
+    throw Error('device disconnected');
+  };
+  await assert.rejects(store.respond(first, pending, 'decline', 'one'), /disconnected/);
+  assert.deepEqual(parseRoute(context.location.hash), first);
+  assert.equal(store.getState().responding[key], undefined);
+  const submitted = Promise.withResolvers();
+  context.api = async (path, body) => {
+    if (path === 'action') return submitted.promise;
+    if (path === 'read')
+      return { data: { thread: { state: 'idle' }, turns: [] }, cached: false, syncedAt: 1 };
+    return { rows, serverTime: 2 };
+  };
+  context.crypto = { randomUUID: () => 'toast' };
+  context.setTimeout = (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref();
+    return timer;
+  };
+  const response = store.respond(first, pending, 'accept', 'two');
+  assert.deepEqual(parseRoute(context.location.hash), first);
+  assert.equal(store.getState().responding[key], true);
+  await assert.rejects(store.respond(first, pending, 'decline', 'duplicate'), /stillProcessing/);
+  devices[1].online = false;
+  store.setState({ tasks: [{ id: 'two', hubState: 'done' }] });
+  submitted.resolve({});
+  await response;
+  assert.equal(store.getState().responding[key], undefined);
+  await assert.rejects(store.respond(first, pending, 'accept', 'old'), /verifySession/);
+  const last = parseRoute(context.location.hash);
+  assert.equal(last.device, 'c');
+  store.setState({ route: last });
+  store.advanceReview();
+  assert.deepEqual(parseRoute(context.location.hash), origin);
+  assert.equal(store.getState().review, null);
+  store.flushIndex();
 });
