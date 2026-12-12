@@ -14,10 +14,11 @@ export function taskRow(j) {
     files: j.args?.files || [],
     hubState: j.state,
     deviceState: j.device_state,
-    turnId: j.turn_id,
+    turnId: j.turn_id ?? (j.method === 'respond' ? j.args?.turnId : undefined),
+    delivery: j.delivery || undefined,
     ...(j.device_error || j.result?.error ? errorPayload(j.device_error || j.result) : {}),
     from: j.args?.from,
-    result: j.method === 'create' ? j.result : undefined,
+    result: ['create', 'stop'].includes(j.method) ? j.result : undefined,
     created: j.created,
     updated: Math.max(j.updated, j.device_updated || 0),
   };

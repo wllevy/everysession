@@ -191,10 +191,10 @@ export function createHub(config, deps = {}) {
         return json(res, { ok: true });
       }
       if (path === '/api/read' && req.method === 'POST') {
-        const { device, backend, method, args = {} } = await body(req);
+        const { device, backend, method, args = {}, fresh } = await body(req);
         if (!['live', 'history', 'models', 'items', 'locate'].includes(method))
           throw appError('readUnknown');
-        return json(res, await sessions.read(device, backend, method, args));
+        return json(res, await sessions.read(device, backend, method, args, fresh === true));
       }
       if (path === '/api/action' && req.method === 'POST') {
         const input = await body(req);

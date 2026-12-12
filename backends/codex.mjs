@@ -205,27 +205,33 @@ export class CodexBackend extends Backend {
     await this.client.interrupt(session, turn);
     return { interrupted: true };
   }
-  async items(session, turnId, cursor) {
-    try {
-      const page = await super.items(session, turnId, cursor);
-      if (page.entries.length || page.nextCursor || cursor) return page;
-    } catch (error) {
-      if (!unsupportedHistory(error) || cursor) throw error;
-    }
+  async items(session, turnId, cursor, limit = 30) {
+    const legacy = typeof cursor === 'string' && cursor.startsWith('legacy-items:');
+    if (!legacy)
+      try {
+        const page = await super.items(session, turnId, cursor, limit);
+        if (page.entries.length || page.nextCursor || cursor) return page;
+      } catch (error) {
+        if (!unsupportedHistory(error) || cursor) throw error;
+      }
     const { thread } = await this.client.request('thread/read', {
       threadId: session,
       includeTurns: true,
     });
     const turn = thread.turns?.find((item) => item.id === turnId);
+    const offset = legacy ? Number(cursor.slice('legacy-items:'.length)) : 0;
+    if (!Number.isSafeInteger(offset) || offset < 0) throw appError('historyCursorInvalid');
+    const end = Math.max(0, (turn?.items?.length || 0) - offset);
+    const start = Math.max(0, end - Math.min(100, Math.max(1, Number(limit) || 30)));
     return {
       entries: (turn?.items || [])
-        .slice(-30)
+        .slice(start, end)
         .reverse()
         .map((item) => ({
           turnId,
           item: projectItem(item, true),
         })),
-      nextCursor: null,
+      nextCursor: start ? 'legacy-items:' + (offset + end - start) : null,
     };
   }
   async liveSnapshot(session) {

@@ -7,10 +7,26 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createHub } from '../hub/app.mjs';
 
 const repo = (path) => fileURLToPath(new URL('../' + path, import.meta.url));
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function client(dir, env) {
+  return (...args) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [repo('scripts/agent-bridge.mjs'), ...args], {
+        env,
+        cwd: dir,
+      });
+      let out = '',
+        err = '';
+      child.stdout.on('data', (c) => (out += c));
+      child.stderr.on('data', (c) => (err += c));
+      child.on('exit', (code) => resolve({ code, out, err }));
+    });
+}
 
 test('agent-bridge reaches the hub through the local connector: create, send, wait, files, provenance', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-bridge-'));
@@ -51,18 +67,7 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
   };
   delete env.CODEX_THREAD_ID;
   delete env.ANTIGRAVITY_CONVERSATION_ID;
-  const cli = (...args) =>
-    new Promise((resolve) => {
-      const child = spawn(process.execPath, [repo('scripts/agent-bridge.mjs'), ...args], {
-        env,
-        cwd: dir,
-      });
-      let out = '',
-        err = '';
-      child.stdout.on('data', (c) => (out += c));
-      child.stderr.on('data', (c) => (err += c));
-      child.on('exit', (code) => resolve({ code, out, err }));
-    });
+  const cli = client(dir, env);
   try {
     for (let i = 0; i < 100 && !(existsSync(bridgeFile) && hub.devices.peers.has('test')); i++)
       await delay(50);
@@ -78,6 +83,67 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     assert.equal(devices.code, 0, devices.err);
     assert.match(devices.out, /^test\tonline/m);
     assert.match(devices.out, /^ {2}codex/m);
+
+    const refIdle = 'test/codex/idle';
+    const older = randomUUID(),
+      also = randomUUID(),
+      missingTurn = randomUUID();
+    for (const id of [older, also, missingTurn]) {
+      hub.store.job({
+        id,
+        device: 'test',
+        backend: 'codex',
+        session: 'idle',
+        method: 'send',
+        args: {
+          text: 'follow-up',
+          from: { device: 'test', backend: 'claude', session: 'caller-1' },
+        },
+      });
+      hub.store.update(id, 'done', { queued: true });
+      hub.store.deviceTask('test', {
+        id,
+        state: 'completed',
+        turnId: id === missingTurn ? 'expired' : 'idle-turn-16',
+        delivery: 'steered',
+      });
+    }
+    // A busy unrelated session must not push our messages out of --session.
+    hub.store.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<210)
+      INSERT INTO jobs(id,device,backend,session,method,args,state,created,updated,device_state)
+      SELECT 'other-'||i,'test','codex','busy','send','{}','done',i,${Date.now()}+i,'completed' FROM n`);
+    for (const ref of [refIdle, 'idle']) {
+      const rows = await cli('tasks', '--session', ref, '--json');
+      assert.equal(rows.code, 0, rows.err);
+      assert.equal(JSON.parse(rows.out).length, 3);
+    }
+    for (const id of [older, also]) {
+      const reply = await cli('wait', id, '--json', '--timeout', '10');
+      assert.equal(reply.code, 0, reply.err);
+      const result = JSON.parse(reply.out);
+      assert.equal(result.turns[0].id, 'idle-turn-16');
+      assert.equal(result.delivery, 'steered');
+      assert.deepEqual(result.turns[0].sources, ['test/claude/caller-1']);
+    }
+    const lost = await cli('wait', missingTurn, '--timeout', '10');
+    assert.equal(lost.code, 1, lost.err);
+    assert.equal(lost.out, '');
+    assert.match(lost.err, /could not be verified/);
+    const question = 'test/codex/question';
+    const pending = await cli('show', question, '--json');
+    assert.equal(pending.code, 3);
+    assert.equal(JSON.parse(pending.out).pendingAction.questions.length, 2);
+    assert.equal((await cli('send', question, 'not enough')).code, 3);
+    assert.equal((await cli('send', 'test/codex/approval', 'accept')).code, 3);
+    assert.equal(hub.store.jobs({ session: 'approval' }).length, 0);
+    const answer = { choice: 'one', note: 'two' };
+    const answered = await cli('send', question, JSON.stringify(answer), '--json');
+    assert.equal(answered.code, 0, answered.err);
+    const response = hub.store.findJob(JSON.parse(answered.out).task);
+    assert.equal(response.method, 'respond');
+    assert.equal(response.args.actionId, 'question-1');
+    assert.deepEqual(response.args.answer, answer);
+    assert.equal(hub.store.jobs({ session: 'question' }).length, 1);
 
     const created = await cli(
       'new',
@@ -95,6 +161,7 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     assert.match(created.out, /Updated the session workspace/);
     const session = /test\/codex\/(created-\d+)/.exec(created.err)[1];
     const job = hub.store.jobs().find((j) => j.method === 'send' && j.session === session);
+    assert.equal(job.delivery, 'new-turn');
     assert.deepEqual(job.args.from, { backend: 'claude', session: 'caller-1', device: 'test' });
 
     const ref = 'test/codex/' + session;
@@ -188,4 +255,141 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     await hub.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('bridge waits reconnect after token rotation and never finish a session from cache', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-reconnect-')),
+    file = join(dir, 'bridge.json');
+  const cli = client(dir, { ...process.env, EVERYSESSION_BRIDGE_FILE: file });
+  const target = { device: 'test', backend: 'codex', session: 'thread' };
+  const id = randomUUID();
+  let cached = false,
+    pendingAction;
+  const actions = [];
+  const current = {
+    id: 'latest',
+    items: [{ id: 'last', type: 'agentMessage', text: 'unrelated' }],
+    status: 'completed',
+  };
+  const turn = {
+    id: 'wanted',
+    items: [{ id: 'answered', type: 'agentMessage', text: 'right result' }],
+    status: 'completed',
+  };
+  const register = (token) =>
+    writeFileSync(file, JSON.stringify({ token, port: server.address().port }));
+  const server = createServer(async (req, res) => {
+    const json = (value, code = 200) =>
+      res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (req.headers.authorization === 'Bearer old') {
+      register('new');
+      return json({ code: 'hubDisconnected' }, 503);
+    }
+    if (req.headers.authorization !== 'Bearer new') return json({ error: 'wrong token' }, 401);
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/status')
+      return json({
+        devices: [{ id: 'test', online: true, backends: [{ id: 'codex', respond: true }] }],
+      });
+    if (url.pathname === '/api/sessions')
+      return json({ rows: [{ device: 'test', backend: 'codex', id: 'thread' }] });
+    if (
+      url.pathname === '/api/tasks' &&
+      actions[0]?.id &&
+      url.searchParams.get('id') === actions[0].id
+    )
+      return json({
+        rows: [
+          {
+            ...target,
+            id: actions[0].id,
+            method: 'respond',
+            hubState: 'done',
+            turnId: actions[0].args.turnId,
+          },
+        ],
+      });
+    if (url.pathname === '/api/tasks')
+      return json({
+        rows: url.searchParams.has('id')
+          ? [
+              {
+                ...target,
+                id,
+                method: 'send',
+                hubState: 'done',
+                text: 'follow up',
+                deviceState: 'completed',
+                turnId: turn.id,
+              },
+            ]
+          : [],
+      });
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    const body = JSON.parse(text);
+    if (url.pathname === '/api/action') {
+      actions.push(body);
+      pendingAction = undefined;
+      current.status = 'completed';
+      return json({ id: body.id });
+    }
+    if (body.method === 'live')
+      return json({
+        cached,
+        syncedAt: 12345,
+        data: {
+          thread: { state: pendingAction ? 'input' : 'idle' },
+          pendingAction,
+          turns: [current, turn],
+        },
+      });
+    return json({ error: 'unexpected API call' }, 400);
+  });
+  await new Promise((r) => server.listen(testPort(import.meta.url), '127.0.0.1', r));
+  t.after(() => {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  register('old');
+  const ref = 'test/codex/thread';
+  pendingAction = {
+    kind: 'input',
+    id: 'later-question',
+    questions: [{ id: 'q', question: 'one' }],
+  };
+  const result = await cli('wait', id, '--timeout', '5');
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.err, /Reconnecting/);
+  assert.match(result.out, /right result/);
+  assert.match(result.out, /follow up/);
+  assert.doesNotMatch(result.out, /unrelated|Waiting for an answer/);
+  assert.equal(actions.length, 0);
+  pendingAction = undefined;
+  cached = true;
+  const stale = await cli('show', ref, '--json');
+  assert.equal(JSON.parse(stale.out).cached, true);
+  assert.equal(JSON.parse(stale.out).syncedAt, 12345);
+  assert.match((await cli('show', ref)).out, /CACHED/);
+  assert.equal((await cli('wait', ref, '--timeout', '0.4')).code, 2);
+  assert.equal((await cli('watch', ref, '--timeout', '0.4')).code, 2);
+  assert.equal((await cli('send', ref, 'no')).code, 1);
+  cached = false;
+  pendingAction = {
+    kind: 'input',
+    id: 'private',
+    questions: [{ id: 'key', question: 'sensitive', isSecret: true }],
+  };
+  assert.equal((await cli('send', ref, 'no')).code, 3);
+  assert.doesNotMatch((await cli('show', ref, '--json')).out, /sensitive/);
+  assert.equal(actions.length, 0);
+  current.status = 'inProgress';
+  pendingAction = { kind: 'input', id: 'single', questions: [{ id: 'q', question: 'one' }] };
+  const answered = await cli('send', ref, 'a|b', '--wait', '--json', '--timeout', '3');
+  assert.equal(answered.code, 0, answered.err);
+  assert.equal(JSON.parse(answered.out).turnId, current.id);
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].method, 'respond');
+  assert.equal(actions[0].args.actionId, 'single');
+  assert.deepEqual(actions[0].args.answer, { q: 'a|b' });
 });

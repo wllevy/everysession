@@ -303,12 +303,12 @@ export class Backend {
     snap.thread = this.controlledThread(this.prepareThread(snap.thread));
     return projectLive(snap);
   }
-  async items(session, turnId, cursor) {
+  async items(session, turnId, cursor, limit = 30) {
     if (!this.client.request) throw appError('itemsUnsupported');
     const page = await this.client.request('thread/items/list', {
       threadId: session,
       turnId,
-      limit: 30,
+      limit: Math.min(100, Math.max(1, Number(limit) || 30)),
       sortDirection: 'desc',
       ...(cursor ? { cursor } : {}),
     });

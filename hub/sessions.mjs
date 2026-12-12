@@ -198,7 +198,7 @@ export function createSessions({ store, devices, emit, browsers }) {
       throw e;
     }
   }
-  async function read(device, backend, method, args) {
+  async function read(device, backend, method, args, fresh = false) {
     if (deleted.has(sessionKey(device, backend, args.session))) throw appError('sessionDeleted');
     const cacheKey = JSON.stringify([device, backend, method, args]);
     let pending = reads.get(cacheKey);
@@ -221,7 +221,7 @@ export function createSessions({ store, devices, emit, browsers }) {
         .finally(() => reads.delete(cacheKey));
       reads.set(cacheKey, pending);
     }
-    if (!['live', 'history'].includes(method)) return pending.promise;
+    if (fresh || !['live', 'history'].includes(method)) return pending.promise;
     let timeout;
     try {
       const result = await Promise.race([

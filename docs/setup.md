@@ -12,7 +12,7 @@ The Hub listens only on `127.0.0.1`. Use an [HTTPS access method](#reach-a-hub-o
 
 On each device, copy `examples/agent.json` to `~/.config/everysession/agent.json`. Set the device ID and token to the corresponding Hub registry entry, and set the URL to `wss://<your-domain>/agent`. Keep only the backend entries you use, give each a stable unique ID, and set any executable paths. Protect the file with `chmod 600 ~/.config/everysession/agent.json` and start the connector with `npm run agent`. Set `EVERYSESSION_AGENT_CONFIG` to use a different configuration file.
 
-Hub and connector data default to separate subdirectories of `~/.local/share/everysession`. On Windows the configuration and data use `%LOCALAPPDATA%\EverySession`. Set `dataDir` in the relevant configuration file to override its data directory. The optional bridge command can be installed with `npm install -g .` from the project checkout. Its command name is `everysession-bridge`.
+Hub and connector data default to separate subdirectories of `~/.local/share/everysession`. On Windows the configuration and data use `%LOCALAPPDATA%\EverySession`. Set `dataDir` in the relevant configuration file to override its data directory.
 
 | Backend     | Device setup                                                                                                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -183,6 +183,21 @@ sessions.example.com {
 ### Client IP and login rate limiting
 
 Keep `trustProxy: false` unless a trusted proxy always overwrites `X-Real-IP` with the actual client IP and the Hub port is reachable only by trusted local processes. Through a tunnel the Hub sees a loopback TCP peer, so it cannot tell which local process forwarded the request. With the direct-to-VPS nginx or Caddy example above, set `trustProxy: true` to rate-limit logins per client. With Tailscale Serve or Cloudflare Tunnel, leave it false unless you add a trusted proxy that derives and overwrites this header. When false, requests forwarded from the same peer share a login limit.
+
+## Use other sessions from the command line
+
+Agents launched by the connector inherit `agent-bridge` on their `PATH`. For independent terminals and existing daemons, run `npm install -g .` in the project checkout and make sure the npm bin directory is on their path. This installs both `agent-bridge` and the compatible `everysession-bridge` name. Run `agent-bridge help` for common actions or `help --all` for the full list.
+
+```sh
+agent-bridge sessions --search example
+agent-bridge show example123 --turns 3
+agent-bridge send example123 "Check the latest test results" --wait
+```
+
+- Use device/backend/ID, a full ID or a unique prefix of at least six characters for `<session>`. Use `show --all` for interjections and activity. Use `tasks --session <session> --json` for sender, turn and delivery details. The caller supplies the sender session for replies.
+- `send` returns a message ID. Receipts distinguish a new turn, steering, waiting for the next turn and waiting for an offline device. A submission can still be awaiting confirmation. Answer one blocking question with text or multiple questions with a JSON object keyed by question ID. Handle approvals and private input in the client.
+- `wait <task>` retrieves the matching turn and fails explicitly if it cannot verify the reply. Multiple messages can share a turn. `wait <session>` waits for idle. Background work can continue after either returns. Waits reconnect until the deadline. After a timeout, reuse the same ID.
+- Check `cached` and `syncedAt` in `show --json` for freshness. Exit code 2 means timeout and 3 means input or approval is pending.
 
 ## Global settings
 

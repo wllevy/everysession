@@ -92,7 +92,31 @@ test('two folded inputs finish from one snapshot, then the first queued message 
   assert.equal(reads, 1);
   assert.equal(first.state, 'completed');
   assert.equal(second.state, 'completed');
+  assert.equal(second.turnId, first.turnId);
+  assert.equal(second.delivery, 'steered');
   assert.deepEqual(sent, ['three']);
+});
+
+test('the device distinguishes an interjection from a send waiting for a new turn', async (t) => {
+  const { queue, add, journal } = fixture(t, {
+    snapshot: async () => ({
+      thread: { status: { type: 'active' } },
+      turns: [{ id: 'host', status: 'inProgress' }],
+    }),
+    canSendWhileRunning: () => true,
+    send: async () => ({ id: 'host' }),
+  });
+  const first = add('s', 'first'),
+    next = add('s', 'next');
+  next.args.execution = 'default';
+  queue.tick();
+  await settle();
+  assert.equal(first.turnId, 'host');
+  assert.equal(next.state, 'queued');
+  assert.deepEqual(
+    journal.entries().map((r) => r.delivery),
+    ['steered', 'next-turn'],
+  );
 });
 
 test('a fresh snapshot separates sends and stop waits for an in-flight submission', async (t) => {

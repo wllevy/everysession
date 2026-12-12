@@ -7,36 +7,46 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-import { bridgeFile } from '../shared/paths.mjs';
 import { taskCode } from '../public/js/task-state.js';
 import { sessionState } from '../public/js/session-state.js';
-const HELP = `everysession-bridge connects to agents on any device through the EverySession Hub.
-Sessions use the permission policy configured on their device.
+import { delivery } from '../public/js/inbox.js';
+import { call, Exit, pause, startWait } from './bridge-client.mjs';
+import { detailTurn, matchesTurn, recentTurns, taskTurn } from './bridge-history.mjs';
 
-  everysession-bridge devices
-  everysession-bridge sessions [device] [agent] [--cwd path] [--search text] [--active] [--archived] [--limit n]
-  everysession-bridge show <session> [--turns n] [--all]
-  everysession-bridge models <device> <agent>
-  everysession-bridge tasks [--active] [--session session]
-  everysession-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--permission ask|auto-edit|full] [--file path]... [--wait]
-  everysession-bridge send <session> <prompt|-> [--permission ask|auto-edit|full] [--file path]... [--wait]
-  everysession-bridge settings <session> [--model m] [--effort e]
-  everysession-bridge settings get [device] [agent]
-  everysession-bridge settings set <key> <value|reset> [--device device] [--agent agent] [--yes]
-  everysession-bridge archive <session>...
-  everysession-bridge unarchive <session>...
-  everysession-bridge delete <session>... --yes
-  everysession-bridge stop <session>
-  everysession-bridge wait <task|session> [--timeout seconds]
-  everysession-bridge watch <session> [--timeout seconds]
-  everysession-bridge push <session> <local-file>
-  everysession-bridge pull <session> <remote-path> [local-path]
+const HELP = `agent-bridge connects to sessions through the local EverySession connector.
 
-Use a full session ID, a prefix of at least six characters, or device/agent/ID.
-Agent aliases include codex, claude, and agy. Read the prompt from stdin with -.
-Exit codes: 0 completed, 1 failed, 2 timed out, 3 awaiting input or approval.
-Use --json with new, send, sessions, devices, or show for JSON output.`;
+  agent-bridge devices
+  agent-bridge sessions [device] [agent] [--cwd path] [--search text] [--active] [--archived] [--limit n]
+  agent-bridge show <session> [--turns n] [--all]
+  agent-bridge send <session> <prompt|-> [--file path]... [--wait]
+  agent-bridge new <device> <agent> <directory> <prompt|-> [--model m] [--effort e] [--wait]
+  agent-bridge wait <task|session> [--timeout seconds]
+  agent-bridge tasks [--session session] [--active] [--limit n]
+  agent-bridge stop <session>
+
+Use device/agent/ID or a unique ID (prefix >= 6). Use - to read from stdin.
+Wait on a task for its turn, or a session for idle. Several sends can share a turn.
+Use --json for devices, sessions, show, tasks, send, new or wait.
+Exit codes: 0 success, 1 failed, 2 timed out, 3 awaiting input or approval.
+For watch, push, pull, models, settings and session management: agent-bridge help --all`;
+const EXTRA = `
+  agent-bridge watch <session> [--timeout seconds]
+  agent-bridge push <session> <local-file>
+  agent-bridge pull <session> <remote-path> [local-path]
+  agent-bridge models <device> <agent>
+  agent-bridge settings <session> [--model m] [--effort e]
+  agent-bridge settings get [device] [agent]
+  agent-bridge settings set <key> <value|reset> [--device device] [--agent agent] [--yes]
+  agent-bridge archive <session>...
+  agent-bridge unarchive <session>...
+  agent-bridge delete <session>... --yes
+
+send and new accept --file path (repeatable) and --permission ask|auto-edit|full.
+send answers a blocking question. Use a JSON object keyed by question ID for several.
+Approvals and secret input stay in the original client or web UI.
+Agent aliases: codex, claude, cc, gemini, agy.`;
 
 // ---------- arguments ----------
 const [cmd, ...rest] = process.argv.slice(2);
@@ -50,54 +60,10 @@ for (let i = 0; i < rest.length; i++) {
   else if (a === '--file') flags.file.push(rest[++i]);
   else flags[a.slice(2)] = rest[++i];
 }
-class Exit extends Error {
-  constructor(message, code = 1) {
-    super(message);
-    this.code = code;
-  }
-}
 const usage = (text) => {
   throw new Exit('Usage: agent-bridge ' + text);
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const note = (text) => console.error(text);
-
-// ---------- transport ----------
-const BRIDGE_FILE = bridgeFile;
-function bridge() {
-  try {
-    return JSON.parse(readFileSync(BRIDGE_FILE, 'utf8'));
-  } catch {
-    throw new Exit(`Missing ${BRIDGE_FILE}. Start the local EverySession connector.`);
-  }
-}
-async function call(path, data, raw = false) {
-  const { port, token } = bridge();
-  let res;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      res = await fetch(`http://127.0.0.1:${port}/api/${path}`, {
-        method: data ? 'POST' : 'GET',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        ...(data ? { body: JSON.stringify(data) } : {}),
-      });
-      break;
-    } catch (e) {
-      // Requests carry their own IDs, so one retry cannot run anything twice.
-      if (attempt)
-        throw new Exit(
-          'Could not reach the local connector (' +
-            (e.cause?.code || e.message) +
-            '). Check that it is running.',
-        );
-      await sleep(1000);
-    }
-  }
-  if (raw && res.ok) return res;
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Exit(body.error || `HTTP ${res.status}`);
-  return body;
-}
 
 // ---------- lookups ----------
 const AGENT_ALIAS = { agy: 'antigravity', gemini: 'antigravity', cc: 'claude' };
@@ -123,18 +89,23 @@ async function agentOf(device, agent) {
     throw new Exit(
       `Device ${device} has no ${agent} backend. Available: ${d.backends.map((x) => agentName(x.id)).join(', ') || '(device offline)'}`,
     );
-  if (!d.online) note(`${device} is offline. Requests will run when it reconnects.`);
-  return { device, backend: b.id, capability: b };
+  return { device, backend: b.id, capability: b, online: d.online };
 }
 // <session>: device/agent/id, a full id or a prefix of at least 6 characters.
 async function sessionOf(ref) {
   if (!ref) usage('… <session>');
   const parts = ref.split('/');
+  let scoped;
   if (parts.length === 3) {
     const { device, backend } = await agentOf(parts[0], parts[1]);
-    return { device, backend, session: parts[2] };
+    ref = parts[2];
+    if (!ref) usage('device/agent/ID');
+    scoped = { device, backend, session: ref };
+    if (ref.length < 6 || /^[a-f0-9-]{36}$/i.test(ref)) return scoped;
   }
-  const rows = (await call('sessions')).rows;
+  const rows = (await call('sessions')).rows.filter(
+    (s) => !scoped || (s.device === scoped.device && s.backend === scoped.backend),
+  );
   const exact = rows.filter((s) => s.id === ref);
   const found = exact.length
     ? exact
@@ -146,13 +117,13 @@ async function sessionOf(ref) {
       device: found[0].device,
       backend: found[0].backend,
       session: found[0].id,
-      row: found[0],
     };
   if (found.length > 1)
     throw new Exit(
       'Multiple sessions match. Use the full target:\n' +
         found.map((s) => `  ${s.device}/${agentName(s.backend)}/${s.id}`).join('\n'),
     );
+  if (scoped) return scoped;
   throw new Exit(`Session ${ref} was not found. For a new session, try device/agent/full-ID.`);
 }
 const label = (t) => `${t.device}/${agentName(t.backend)}/${t.session}`;
@@ -160,7 +131,8 @@ const label = (t) => `${t.device}/${agentName(t.backend)}/${t.session}`;
 // Which agent session is calling, so the hub can show who asked.
 function caller() {
   if (flags.from) {
-    const [backend, session] = flags.from.split('/');
+    const parts = flags.from.split('/');
+    const [backend, session] = parts.slice(-2);
     return session ? { backend, session } : { session: backend };
   }
   const env = process.env;
@@ -181,6 +153,12 @@ async function action(target, method, args = {}) {
     method,
     args,
   });
+}
+async function taskRows(target, { active = false, recent = 500 } = {}) {
+  const params = new URLSearchParams({ recent });
+  if (active) params.set('active', '1');
+  if (target) for (const key of ['device', 'backend', 'session']) params.set(key, target[key]);
+  return (await call('tasks?' + params)).rows;
 }
 const findTask = async (id) =>
   (await call('tasks?id=' + encodeURIComponent(id))).rows.find((t) => t.id === id);
@@ -261,12 +239,108 @@ async function manageSessions(method) {
   }
   return failed ? 1 : 0;
 }
-async function send(target, text, files) {
+function privateInput(p) {
+  return p?.isSecret || p?.questions?.some((q) => q.isSecret);
+}
+function answers(p, text) {
+  const questions = p.questions || [];
+  if (!questions.length || questions.some((q) => q.id == null))
+    throw new Exit('Answer in the original client.', 3);
+  if (questions.length === 1) return { [questions[0].id]: text };
+  let values;
+  try {
+    values = JSON.parse(text);
+  } catch {}
+  if (
+    !values ||
+    Array.isArray(values) ||
+    typeof values !== 'object' ||
+    Object.keys(values).length !== questions.length ||
+    !questions.every((q) => typeof values[q.id] === 'string' && values[q.id].trim())
+  ) {
+    throw new Exit(
+      'Answer all questions with a JSON object keyed by ID: ' +
+        questions.map((q) => q.id).join(', '),
+      3,
+    );
+  }
+  return values;
+}
+
+async function send(target, text, files, created = false) {
   const execution = requestedExecution();
+  const { online, capability } = await agentOf(target.device, target.backend);
+  // Resolve the live request before uploading files or queuing a message.
+  // A response is bound to its question ID and can never become a new prompt.
+  if (!created && online) {
+    const view = reader(target);
+    const live = await view.read('live');
+    const p = live.pendingAction,
+      state = stateOf(live);
+    const route = delivery({
+      online,
+      capability,
+      thread: live.thread,
+      pending: p,
+      stale: view.cached,
+      running: state === 'running',
+      files: files.length,
+    });
+    if (route.blocked || state === 'input' || state === 'approval') {
+      if (
+        !route.blocked &&
+        (route.question || route.hint === 'answerFirst') &&
+        !files.length &&
+        execution === undefined &&
+        text.trim()
+      ) {
+        const turnId = live.turns?.find((t) => t.status === 'inProgress')?.id;
+        const { id } = await action(target, 'respond', {
+          actionId: p.id,
+          answer: answers(p, text),
+          turnId,
+          from: caller(),
+        });
+        await settle(id);
+        return { ...target, task: id, files: [], delivery: 'answered', turnId };
+      }
+      if (view.cached)
+        throw new Exit('Only a cached session is available. Check again before sending.');
+      if (live.thread.readOnly) throw new Exit('This session is read-only.');
+      throw new Exit(
+        p ? pendingText(p, target) : 'Check the pending request in the original client.',
+        3,
+      );
+    }
+  }
   const attached = [];
   for (const f of files) attached.push(await upload(target, f));
   const { id } = await action(target, 'send', { text, files: attached, from: caller(), execution });
-  return { ...target, task: id, files: attached.map((f) => f.path) };
+  const result = { ...target, task: id, files: attached.map((f) => f.path) };
+  if (!online) return { ...result, delivery: 'waiting-device' };
+  if (flags.wait) return result;
+  // A Hub acknowledgement alone says nothing about steering. Give the
+  // connector a short opportunity to report how it handled this input.
+  let receipt;
+  for (const ms of [60, 150, 320]) {
+    await sleep(ms);
+    try {
+      receipt = await findTask(id);
+    } catch {
+      // Already submitted. Return the ID even when the first receipt is delayed.
+      break;
+    }
+    if (!receipt) break;
+    const code = taskCode(receipt);
+    if (['error', 'cancelled', 'uncertain', 'failed', 'interrupted'].includes(code))
+      throw new Exit(`Task ${id}: ${receipt.error || code}`);
+    if (receipt.delivery || ['started', 'completed'].includes(code)) break;
+  }
+  return {
+    ...result,
+    delivery: receipt?.delivery || (receipt?.turnId ? 'accepted' : 'submitted'),
+    turnId: receipt?.turnId,
+  };
 }
 
 // ---------- reading answers ----------
@@ -276,21 +350,26 @@ function stateOf(live) {
     sessionState({ ...live.thread, pendingAction: live.pendingAction, turns: live.turns })
   );
 }
-const read = (target, method, args = {}) =>
-  call('read', {
-    device: target.device,
-    backend: target.backend,
-    method,
-    args: { session: target.session, ...args },
-  }).then((r) => r.data);
-// Recent turns, oldest first.
-async function turns(target, n) {
-  if (n <= 2) return ((await read(target, 'live')).turns || []).slice(0, n).reverse();
-  const page = await read(target, 'history', { limit: n });
-  return (page.turns || [])
-    .slice()
-    .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))
-    .slice(-n);
+
+// Summarize freshness across all pages, including cached detail pages.
+function reader(target) {
+  const view = {
+    cached: false,
+    syncedAt: undefined,
+    async read(method, args = {}) {
+      const r = await call('read', {
+        device: target.device,
+        backend: target.backend,
+        method,
+        args: { session: target.session, ...args },
+        fresh: true,
+      });
+      if (r.cached) view.cached = true;
+      if (r.syncedAt) view.syncedAt = Math.min(view.syncedAt ?? Infinity, r.syncedAt);
+      return r.data;
+    },
+  };
+  return view;
 }
 const clip = (text, n) => (text.length > n ? text.slice(0, n) + '…' : text);
 function itemText(i, all) {
@@ -331,104 +410,188 @@ function turnText(turn, all) {
 }
 // What the other agent is waiting on, and how to answer it.
 function pendingText(p, target) {
-  const lines = [
-    p.kind === 'input' ? 'Waiting for an answer: ' : 'Waiting for approval: ' + (p.title || ''),
-  ];
-  for (const q of p.questions || []) {
-    lines.push('  ' + (q.question || q.header || ''));
+  if (p.originClientOnly || p.id == null) return 'Respond in the client that started this turn.';
+  if (privateInput(p)) return 'Waiting for private input. Answer in the original client.';
+  if (p.kind !== 'input') return 'Waiting for approval in the web UI or original client.';
+  const lines = ['Waiting for an answer:'];
+  const questions = p.questions || [];
+  for (const q of questions) {
+    lines.push('  ' + (questions.length > 1 ? q.id + ': ' : '') + (q.question || q.header || ''));
     for (const o of q.options || [])
       lines.push(`    - ${o.label}${o.description ? ': ' + o.description : ''}`);
   }
-  if (p.kind === 'input')
-    lines.push(`Answer: everysession-bridge send ${label(target)} "<your answer>"`);
+  if (questions.length && p.isBlocking !== false)
+    lines.push(
+      `Answer with agent-bridge send ${label(target)} - (${questions.length === 1 ? 'text' : 'JSON object keyed by question ID'}, no attachments or permission override).`,
+    );
+  else lines.push('Answer in the original client.');
   return lines.join('\n');
 }
-async function showSession(target, n = 1, all = false) {
-  const live = await read(target, 'live');
+
+const source = (from) =>
+  from?.session && (from.backend && from.device ? label(from) : from.session);
+
+async function display(target, view, live, list, { task, all = false } = {}) {
   const t = live.thread || {};
-  const state = stateOf(live);
-  const list = n <= 2 ? (live.turns || []).slice(0, n).reverse() : await turns(target, n);
-  if (flags.json)
-    return console.log(
+  const state = task
+    ? task.method === 'respond'
+      ? list[0].status
+      : taskCode(task)
+    : stateOf(live);
+  const p = !task && live.pendingAction;
+  if (all && (await agentOf(target.device, target.backend)).capability.methods?.includes('items')) {
+    for (let i = 0; i < list.length; i++) list[i] = await detailTurn(view.read, list[i]);
+  }
+  const rows = task ? [task] : list.length ? await taskRows(target) : [];
+  for (const turn of list) {
+    const senders = [
+      ...new Set(
+        rows
+          .filter((r) => matchesTurn(turn, r.turnId))
+          .map((r) => source(r.from))
+          .filter(Boolean),
+      ),
+    ];
+    if (senders.length) turn.sources = senders;
+  }
+  const { cached, syncedAt } = view;
+  if (flags.json) {
+    console.log(
       JSON.stringify({
         ...target,
         state,
-        permission: permissionName(t.execution),
-        thread: t,
+        cached,
+        syncedAt,
+        ...(task
+          ? {
+              task: task.id,
+              turnId: list[0].id,
+              delivery: task.delivery,
+              request: task.text || undefined,
+            }
+          : {
+              permission: permissionName(t.execution),
+              thread: t,
+              pendingAction: p
+                ? privateInput(p)
+                  ? { kind: p.kind, isSecret: true }
+                  : p
+                : undefined,
+            }),
         turns: list,
       }),
     );
-  console.log(
-    `${label(target)} · ${{ running: 'running', input: 'awaiting answer', approval: 'awaiting approval', idle: 'idle' }[state]}` +
-      `${t.model ? ' · ' + t.model : ''} · permission: ${permissionName(t.execution)}${t.cwd ? ' · ' + t.cwd : ''}`,
-  );
-  if (live.pendingAction) console.log(pendingText(live.pendingAction, target));
-  for (const turn of list) console.log('\n' + turnText(turn, all || n > 1));
-  return state;
+  } else {
+    const status = task
+      ? `task ${task.id} · ${state} · turn ${list[0].id}`
+      : `${state}${t.model ? ' · ' + t.model : ''} · permission: ${permissionName(t.execution)}${t.cwd ? ' · ' + t.cwd : ''}`;
+    console.log(
+      `${label(target)} · ${status}` +
+        (cached
+          ? ' · CACHED' + (syncedAt ? ' as of ' + new Date(syncedAt).toISOString() : '')
+          : ''),
+    );
+    if (p) console.log(pendingText(p, target));
+    for (const turn of list) {
+      if (turn.sources) console.log('From ' + turn.sources.join(', '));
+      if (task) {
+        // A summary may contain only the first prompt in a shared turn.
+        if (task.text)
+          console.log('\n' + itemText({ type: 'userMessage', text: task.text }, false));
+        console.log(
+          '\n' +
+            turnText({ ...turn, items: turn.items.filter((i) => i.type !== 'userMessage') }, false),
+        );
+      } else console.log('\n' + turnText(turn, all || list.length > 1));
+    }
+  }
+  return EXIT_FOR[state] ?? 0;
+}
+
+async function showSession(target, n, all) {
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Exit('Expected a positive turn count');
+  const view = reader(target),
+    live = await view.read('live');
+  return display(target, view, live, await recentTurns(view.read, live, n), { all });
 }
 
 // ---------- waiting ----------
-const TERMINAL = ['completed', 'failed', 'interrupted', 'cancelled'];
-const EXIT_FOR = { completed: 0, idle: 0, input: 3, approval: 3 };
+const EXIT_FOR = { completed: 0, idle: 0, input: 3, approval: 3, failed: 1, interrupted: 1 };
 async function waitFor(ref, timeout) {
-  const end = Date.now() + timeout * 1000;
-  let target,
-    taskId,
-    last = '';
-  const task = /^[0-9a-f-]{36}$/i.test(ref) ? await findTask(ref) : null;
-  if (task) {
-    taskId = task.id;
-    target = { device: task.device, backend: task.backend, session: task.session };
-  } else target = await sessionOf(ref);
-  const say = (s) => s !== last && note(`[${new Date().toLocaleTimeString()}] ${(last = s)}`);
+  startWait(timeout, `Timed out. Retry with agent-bridge wait ${ref}`);
+  let last;
+  const say = (s) => {
+    if (s !== last) note(`[${new Date().toLocaleTimeString()}] ${(last = s)}`);
+  };
+  let task = /^[0-9a-f-]{36}$/i.test(ref) ? await findTask(ref) : null;
+  const target = task
+    ? { device: task.device, backend: task.backend, session: task.session }
+    : await sessionOf(ref);
   for (;;) {
-    let outcome;
-    if (taskId) {
-      const t = await findTask(taskId);
-      if (!t) throw new Exit('Task not found: ' + taskId);
-      const code = taskCode(t);
+    const code = task && taskCode(task);
+    if (task) {
       if (['error', 'cancelled', 'uncertain'].includes(code))
-        throw new Exit(`Task did not complete: ${t.error || t.deviceState || t.hubState}`);
-      say(t.deviceState || t.hubState);
-      if (TERMINAL.includes(code)) outcome = code;
+        throw new Exit(`Task did not complete: ${task.error || task.deviceState || task.hubState}`);
+      say(task.delivery ? code + ' · ' + task.delivery : code);
+      if (
+        code === 'completed' &&
+        task.method !== 'send' &&
+        (task.method !== 'respond' || !task.turnId)
+      ) {
+        console.log(flags.json ? JSON.stringify(task) : task.method + ' completed');
+        return 0;
+      }
     }
-    if (!outcome) {
-      const live = await read(target, 'live');
+    const view = reader(target);
+    // A task that is still waiting for a device has no turn to inspect.
+    if (code !== 'queued' && code !== 'sending') {
+      const live = await view.read('live');
       const state = stateOf(live);
-      // A send still queued on the device has not started; keep waiting.
-      const queued =
-        !taskId &&
-        (await call('tasks?active=1')).rows.some(
-          (t) =>
-            t.device === target.device &&
-            t.backend === target.backend &&
-            t.session === target.session &&
-            t.method === 'send',
-        );
-      if (!taskId) say(queued && state === 'idle' ? 'queued' : state);
-      if (state === 'input' || state === 'approval') outcome = state;
-      else if (!taskId && state === 'idle' && !queued) outcome = 'idle';
+      const terminal = ['completed', 'interrupted', 'failed'].includes(code);
+      if (terminal) {
+        const turn = await taskTurn(view.read, live, task.turnId);
+        if (turn && ['completed', 'failed', 'interrupted'].includes(turn.status)) {
+          return display(target, view, live, [turn], { task });
+        }
+        if (!view.cached && (!turn || task.method !== 'respond'))
+          throw new Exit(
+            `Task ${task.id} is ${code}, but its reply could not be verified (turn ${task.turnId || 'unknown'}).`,
+          );
+      }
+      if (view.cached) say('cached · waiting for a fresh read');
+      else if (
+        (state === 'input' || state === 'approval') &&
+        (!task?.turnId || matchesTurn(live.turns?.[0] ?? {}, task.turnId))
+      )
+        return display(target, view, live, (live.turns || []).slice(0, 1));
+      else if (!task) {
+        const queued =
+          state === 'idle' &&
+          (await taskRows(target, { active: true })).some((t) => t.method === 'send');
+        say(queued ? 'queued' : state);
+        if (!queued && state === 'idle')
+          return display(target, view, live, (live.turns || []).slice(0, 1));
+      }
     }
-    if (outcome) {
-      const state = await showSession(target, 1, false);
-      return outcome === 'completed' || outcome === 'idle'
-        ? (EXIT_FOR[state] ?? 0)
-        : (EXIT_FOR[outcome] ?? 1);
+    await pause();
+    if (task) {
+      task = await findTask(ref);
+      if (!task) throw new Exit('Task not found: ' + ref);
     }
-    if (Date.now() > end)
-      throw new Exit(
-        `Timed out while the session is running. Retry with everysession-bridge wait ${taskId || ref}`,
-        2,
-      );
-    await sleep(3000);
   }
 }
-async function watch(target, timeout) {
-  const end = Date.now() + timeout * 1000,
-    seen = new Set();
+async function watch(ref, timeout) {
+  startWait(timeout, 'Watch timed out.');
+  const target = await sessionOf(ref);
+  const seen = new Set();
   let first = true;
   for (;;) {
-    const live = await read(target, 'live');
+    const view = reader(target);
+    const live = await view.read('live');
+    if (view.cached) {
+      await pause();
+      continue;
+    }
     const turn = live.turns?.[0];
     const items = [
       ...(turn?.items || []),
@@ -441,30 +604,27 @@ async function watch(target, timeout) {
       const key = i.id + ':' + (i.text || '').length;
       if (!i.id || seen.has(key)) continue;
       seen.add(key);
-      if (first && i.type === 'agentMessage') continue;
+      if (first && i.type === 'agentMessage' && turn.status === 'inProgress') continue;
       const text = itemText(i, true);
       if (text) console.log(text + '\n');
     }
     first = false;
     const state = stateOf(live);
     if (state !== 'running') {
-      console.log(
-        `(${{ input: 'awaiting answer', approval: 'awaiting approval', idle: 'finished' }[state]})`,
-      );
+      console.log(live.pendingAction ? pendingText(live.pendingAction, target) : '(' + state + ')');
       return EXIT_FOR[state];
     }
-    if (Date.now() > end) throw new Exit('Watch timed out while the session is running.', 2);
-    await sleep(3000);
+    await pause();
   }
 }
-const timeout = () => Number(flags.timeout) || 540;
+const timeout = () => Number(flags.timeout ?? 540);
 
 // ---------- commands ----------
 const commands = {
   async devices() {
     const s = await status();
-    const rows = (await call('sessions')).rows;
     if (flags.json) return console.log(JSON.stringify(s.devices));
+    const rows = (await call('sessions')).rows;
     for (const d of s.devices) {
       console.log(
         `${d.id}\t${d.online ? 'online' : 'offline'}\t${d.agentVersion || ''}\t${d.name || ''}`,
@@ -487,7 +647,7 @@ const commands = {
     const rows = (await call('sessions')).rows
       .filter((s) => (!device || s.device === device) && (!backend || s.backend === backend))
       .filter((s) => !cwd || (s.cwd || '').toLowerCase().includes(cwd))
-      .filter((s) => !search || `${s.title} ${s.preview}`.toLowerCase().includes(search))
+      .filter((s) => !search || `${s.id} ${s.title} ${s.preview}`.toLowerCase().includes(search))
       .filter((s) => !!s.archived === !!flags.archived)
       .filter((s) => !flags.active || s.state !== 'idle')
       .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -508,8 +668,7 @@ const commands = {
       );
   },
   async show() {
-    const state = await showSession(await sessionOf(pos[0]), Number(flags.turns) || 1, flags.all);
-    return EXIT_FOR[state] === 3 ? 3 : 0;
+    return showSession(await sessionOf(pos[0]), Number(flags.turns ?? 1), flags.all);
   },
   async models() {
     const [device, agent] = pos;
@@ -531,17 +690,21 @@ const commands = {
       );
   },
   async tasks() {
-    const rows = (await call('tasks' + (flags.active ? '?active=1' : ''))).rows
-      .filter((t) => !flags.session || t.session.startsWith(flags.session))
-      .slice(0, Number(flags.limit) || 30);
+    const target = flags.session ? await sessionOf(flags.session) : undefined;
+    const limit = Number(flags.limit) || 30;
+    const rows = (await taskRows(target, { active: flags.active, recent: limit })).slice(0, limit);
+    if (flags.json) return console.log(JSON.stringify(rows));
     for (const t of rows)
       console.log(
         [
           t.id,
-          `${t.device}/${agentName(t.backend)}/${t.session}`,
+          label(t),
           t.method,
           t.deviceState || t.hubState,
           (t.text || '').slice(0, 60).replace(/\s+/g, ' '),
+          ...(t.delivery ? [t.delivery] : []),
+          ...(source(t.from) ? ['from ' + source(t.from)] : []),
+          ...(t.turnId ? ['turn ' + t.turnId] : []),
         ].join('\t'),
       );
   },
@@ -564,6 +727,7 @@ const commands = {
       { device: target.device, backend: target.backend, session },
       body,
       flags.file,
+      true,
     );
     return report(r);
   },
@@ -573,7 +737,6 @@ const commands = {
     const target = await sessionOf(ref);
     const body = await readText(text);
     if (!body && !flags.file.length) throw new Exit('Prompt is empty');
-    if (target.row && target.row.state !== 'idle') note('Session running. The message was queued.');
     return report(await send(target, body, flags.file));
   },
   async wait() {
@@ -581,7 +744,7 @@ const commands = {
     return waitFor(pos[0], timeout());
   },
   async watch() {
-    return watch(await sessionOf(pos[0]), timeout());
+    return watch(pos[0], timeout());
   },
   async settings() {
     if (pos[0] === 'get') {
@@ -666,13 +829,13 @@ async function report(r) {
     `Session ${label(r)}\nTask ${r.task}` +
       (r.files.length ? '\nAttachments ' + r.files.join(', ') : ''),
   );
-  if (!flags.wait) return console.log(`Submitted. Wait with everysession-bridge wait ${r.task}`);
+  if (!flags.wait) return console.log(`${r.delivery}. Wait with agent-bridge wait ${r.task}`);
   return waitFor(r.task, timeout());
 }
 
 try {
   if (!cmd || cmd === 'help' || flags.help || !Object.hasOwn(commands, cmd)) {
-    console.log(HELP);
+    console.log(HELP + (flags.all ? EXTRA : ''));
     process.exit(cmd && cmd !== 'help' && !flags.help ? 1 : 0);
   }
   process.exitCode = (await commands[cmd]()) || 0;

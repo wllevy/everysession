@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${EVERYSESSION_NODE:-node}" "${0%/*}/../agent-bridge.mjs" "$@"

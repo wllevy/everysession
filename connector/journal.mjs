@@ -101,6 +101,7 @@ export class Journal {
       id: r.id,
       state: r.state,
       turnId: r.turnId,
+      delivery: r.delivery,
       ...(r.error && errorPayload(r.error)),
       updated: r.updated || r.created,
     }));
@@ -110,7 +111,7 @@ export class Journal {
   }
   save() {
     for (const r of this.records) {
-      const signature = JSON.stringify([r.state, r.turnId, r.error]);
+      const signature = JSON.stringify([r.state, r.turnId, r.error, r.delivery]);
       if (r.signature !== signature) {
         r.signature = signature;
         r.updated = Date.now();

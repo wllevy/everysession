@@ -103,6 +103,11 @@ export class SendQueue {
           (turn.status === 'completed' && turn.items?.length))
       ) {
         r.state = turn.status;
+        // Claude can fold a later input into an earlier turn. Keep the host
+        // ID so a reader can retrieve that turn even after the process exits.
+        if (turn.id !== r.turnId) r.delivery = 'steered';
+        else if (r.delivery === 'submitted-running') r.delivery = 'new-turn';
+        r.turnId = turn.id;
         if (turn.error?.message) r.error = errorPayload(turn.error);
         changed = true;
       } else if (!turn && snap.thread.status.type !== 'active')
@@ -120,9 +125,14 @@ export class SendQueue {
     const running =
       backend.decorate(snap.thread).status.type === 'active' ||
       snap.turns[0]?.status === 'inProgress';
-    if (running && (queued.args.execution !== undefined || !backend.canSendWhileRunning(session)))
+    if (running && (queued.args.execution !== undefined || !backend.canSendWhileRunning(session))) {
+      if (queued.delivery !== 'next-turn') {
+        queued.delivery = 'next-turn';
+        journal.save();
+      }
       return;
-    await this.mutate(session, () => this.submit(queued, running));
+    }
+    await this.mutate(session, () => this.submit(queued, running, snap.turns[0]?.id));
     // Always take another snapshot after sending. A native thread may now
     // accept steering while other backends must wait for the next turn.
     if (!this.closed && queued.state !== 'queued') {
@@ -136,11 +146,12 @@ export class SendQueue {
     r.error = errorPayload(appError(code));
     return true;
   }
-  async submit(r, running) {
+  async submit(r, running, current) {
     if (this.closed || r.state !== 'queued') return;
     const { backend, journal } = this;
     const { session, text, files = [], execution } = r.args;
     r.state = 'sending';
+    delete r.delivery;
     delete r.error;
     journal.save();
     try {
@@ -157,6 +168,7 @@ export class SendQueue {
       );
       if (execution !== undefined) void this.monitor.push(backend, session);
       r.turnId = turn.id;
+      r.delivery = !running ? 'new-turn' : turn.id === current ? 'steered' : 'submitted-running';
       r.state = 'started';
     } catch (e) {
       r.state =

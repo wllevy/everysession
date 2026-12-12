@@ -14,7 +14,7 @@ Hub 和各设备都需要 Node.js 24 或更新版本。复制项目后运行 `np
 - Claude Code 安装并登录 CLI，按需设置 `executable` 和 `configDir`。
 - Antigravity 安装 `agy`，运行 `agy acp --login` 登录。
 
-数据默认在 `~/.local/share/everysession` 下分别保存。Windows 平台默认使用 `%LOCALAPPDATA%\EverySession` 保存配置和数据。配置文件可用 `EVERYSESSION_HUB_CONFIG` 或 `EVERYSESSION_AGENT_CONFIG` 覆盖，数据目录可用配置中的 `dataDir` 覆盖。在项目目录运行 `npm install -g .` 可安装可选命令 `everysession-bridge`。
+数据默认在 `~/.local/share/everysession` 下分别保存。Windows 平台默认使用 `%LOCALAPPDATA%\EverySession` 保存配置和数据。配置文件可用 `EVERYSESSION_HUB_CONFIG` 或 `EVERYSESSION_AGENT_CONFIG` 覆盖，数据目录可用配置中的 `dataDir` 覆盖。
 
 ### Codex 传输方式
 
@@ -179,6 +179,21 @@ sessions.example.com {
 ### 客户端 IP 和登录限流
 
 默认保留 `trustProxy: false`。只有可信代理会用实际客户端 IP 覆盖每个请求的 `X-Real-IP`，且 Hub 端口只能由可信本机进程访问时，才设为 `true`。通过隧道时 Hub 只看到回环地址，无法辨别是谁转发了请求。客户端直接连到上述 VPS 的 nginx 或 Caddy 时可以打开，按客户端 IP 分别限流。使用 Tailscale Serve 或 Cloudflare Tunnel 时，默认保持关闭。如需打开，先加一层能验证来源并覆盖该头的可信代理。关闭时，同一个 TCP 对端共享登录限额。
+
+## 通过命令行使用其他会话
+
+连接器启动的 Agent 会在 `PATH` 中获得 `agent-bridge`。独立终端或已经运行的守护进程需要在自己的环境中安装命令。在项目目录运行 `npm install -g .` 即可安装 `agent-bridge` 和兼容名称 `everysession-bridge`。运行 `agent-bridge help` 查看常用操作，`help --all` 查看完整用法。
+
+```sh
+agent-bridge sessions --search example
+agent-bridge show example123 --turns 3
+agent-bridge send example123 "请核对最近的测试结果" --wait
+```
+
+- `<session>` 可用设备/后端/会话 ID、完整 ID 或至少六位的唯一前缀。`show --all` 按需读取轮内追加的消息和操作。`tasks --session <session> --json` 可查看发送方、轮次和回执。发送方会话由调用端提供，仅供联系。
+- `send` 默认返回消息编号。回执区分新轮次、插入当前轮次、等待下一轮和等待设备上线。未确认时只显示已提交。普通阻塞问题可直接用纯文本回答，多题用问题 ID 到答案的 JSON 对象。审批和私密输入请在客户端处理。
+- `wait <task>` 查找这条消息对应的轮次，多条消息可能共享回复。找不到时会明确报错。`wait <session>` 等待会话空闲。两者都不判断后台实验是否完成。短暂断线时会在超时前重连，超时后可用同一编号继续等待。
+- `show --json` 的 `cached` 和 `syncedAt` 用于判断数据是否来自缓存和同步时间。退出码 2 表示超时，3 表示等待输入或审批。
 
 ## 全局设置
 

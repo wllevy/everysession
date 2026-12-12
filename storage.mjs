@@ -209,6 +209,16 @@ export class Storage {
       this.resetIndexEpoch();
       this.db.exec('PRAGMA user_version=6');
     }
+    if (version < 7) {
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(jobs)')
+          .all()
+          .some((c) => c.name === 'delivery')
+      )
+        this.db.exec('ALTER TABLE jobs ADD COLUMN delivery TEXT');
+      this.db.exec('PRAGMA user_version=7');
+    }
   }
   rememberDevice(id, info) {
     const text = JSON.stringify(info);
@@ -500,7 +510,7 @@ export class Storage {
       if ((latest.get(e.id)?.updated ?? 0) <= updated) latest.set(e.id, { ...e, updated });
     }
     const lookup = this.db.prepare(
-      'SELECT device_state,turn_id,device_error,device_updated FROM jobs WHERE id=? AND device=?',
+      'SELECT device_state,turn_id,delivery,device_error,device_updated FROM jobs WHERE id=? AND device=?',
     );
     const changes = [];
     let bytes = 2048;
@@ -508,26 +518,30 @@ export class Storage {
       const old = lookup.get(e.id, device);
       if (!old || old.device_updated > e.updated) continue;
       const turn = e.turnId ? String(e.turnId) : null,
+        delivery = ['steered', 'new-turn', 'next-turn', 'submitted-running'].includes(e.delivery)
+          ? e.delivery
+          : null,
         error = e.error ? JSON.stringify(errorPayload(e)) : null;
       if (
         old.device_updated === e.updated &&
         old.device_state === e.state &&
         old.turn_id === turn &&
+        old.delivery === delivery &&
         old.device_error === error
       )
         continue;
       bytes += Buffer.byteLength(error || '') + Buffer.byteLength(turn || '') + 32;
-      changes.push({ e, turn, error, before: old.device_state });
+      changes.push({ e, turn, error, delivery, before: old.device_state });
     }
     if (!changes.length) return { jobs, rows };
     this.reserve(bytes);
     const update = this.db.prepare(
-      'UPDATE jobs SET device_state=?,turn_id=?,device_error=?,device_updated=?,synced=? WHERE id=? RETURNING *',
+      'UPDATE jobs SET device_state=?,turn_id=?,delivery=?,device_error=?,device_updated=?,synced=? WHERE id=? RETURNING *',
     );
     this.transaction(() => {
       const finished = new Map();
-      for (const { e, turn, error, before } of changes) {
-        const job = update.get(e.state, turn, error, e.updated, now, e.id);
+      for (const { e, turn, error, delivery, before } of changes) {
+        const job = update.get(e.state, turn, delivery, error, e.updated, now, e.id);
         if (!job) continue;
         jobs.push(decodeJob(job));
         if (

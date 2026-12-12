@@ -3,7 +3,7 @@ import { appError, errorPayload } from './shared/errors.mjs';
 // Usage: node agent.mjs <agent.json>
 import { readFileSync, mkdirSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { createChanges } from './shared/throttle.mjs';
@@ -34,7 +34,16 @@ export async function startConnector(
   const backends = new Map();
   const proxy = makeProxy({ hubUrl: config.url, backends });
   for (const entry of config.backends) {
-    const backend = await backendLoader(proxy.backend(entry), config.dataDir);
+    // Service managers often omit the user's npm bin directory. Only alter
+    // the environment inherited by the agents this connector launches.
+    const env = { ...entry.env, EVERYSESSION_NODE: process.execPath };
+    env.PATH = [
+      join(import.meta.dirname, 'scripts', 'bin'),
+      env.PATH ?? env.Path ?? process.env.PATH,
+    ]
+      .filter(Boolean)
+      .join(delimiter);
+    const backend = await backendLoader(proxy.backend({ ...entry, env }), config.dataDir);
     backend.configureControls(config.dataDir);
     backends.set(entry.id, backend);
   }
@@ -57,7 +66,7 @@ export async function startConnector(
   const methods = {
     index: (b) => b.index(),
     live: (b, a) => b.live(a.session),
-    items: (b, a) => b.items(a.session, a.turnId, a.cursor),
+    items: (b, a) => b.items(a.session, a.turnId, a.cursor, a.limit),
     history: (b, a) =>
       a.limit !== undefined
         ? b.history(a.session, a.cursor, a.limit)
