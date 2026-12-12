@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createHub } from '../hub/app.mjs';
 
@@ -138,6 +139,18 @@ test('agent-bridge reaches the hub through the local connector: create, send, wa
     ).json();
     const waited = await cli('wait', bare.id, '--timeout', '30');
     assert.equal(waited.code, 0, waited.err);
+    const failedId = randomUUID();
+    hub.store.job({ ...job, id: failedId });
+    hub.store.update(failedId, 'done', { queued: true });
+    hub.store.deviceTask('test', {
+      id: failedId,
+      state: 'error',
+      error: 'fixture rejected',
+      updated: Date.now(),
+    });
+    const rejected = await cli('wait', failedId, '--timeout', '1');
+    assert.equal(rejected.code, 1, rejected.err);
+    assert.match(rejected.err, /fixture rejected/);
 
     const shown = await cli('show', ref);
     assert.equal(shown.code, 0, shown.err);

@@ -157,11 +157,14 @@ export function createHub(config, deps = {}) {
       }
       if (path === '/api/tasks') {
         const serverTime = Date.now();
-        return json(res, { rows: devices.tasks(Object.fromEntries(url.searchParams)), serverTime });
+        return json(res, { ...devices.tasks(Object.fromEntries(url.searchParams)), serverTime });
       }
       if (path === '/api/viewed' && req.method === 'POST') {
         const p = await body(req),
-          rows = p.all === true ? store.viewedAll() : store.viewed(p.device, p.backend, p.session);
+          rows =
+            p.all === true
+              ? store.viewedAll()
+              : store.viewed(p.device, p.backend, p.session, p.finishedAt);
         if (rows.length) emit('index', { rows, removed: [] });
         return json(res, { ok: true, changed: rows.length });
       }
@@ -229,7 +232,7 @@ export function createHub(config, deps = {}) {
         }
         if (input.method === 'stop')
           for (const j of store
-            .jobs()
+            .queued(input.device)
             .filter(
               (j) =>
                 j.device === input.device &&

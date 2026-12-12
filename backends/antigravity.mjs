@@ -447,6 +447,7 @@ export class AgyClient extends EventEmitter {
     return [...this.listedIds];
   }
   thread(id) {
+    const run = this.runs.get(id);
     const local = this.state.sessions[id] || {},
       meta = this.meta.get(id) || {},
       cached = this.cache.get(id)?.data;
@@ -457,8 +458,8 @@ export class AgyClient extends EventEmitter {
       preview: first || meta.title || '',
       cwd: meta.cwd || local.cwd || '',
       updatedAt: Math.max(meta.updatedAt || 0, (local.created || 0) / 1000, local.lastRun || 0),
-      status: this.runs.has(id)
-        ? { type: 'active', activeFlags: [] }
+      status: run
+        ? { type: 'active', activeFlags: run.approvals.size ? ['waitingOnApproval'] : [] }
         : { type: 'idle', activeFlags: [] },
       model: local.model || cached?.model || null,
       reasoningEffort: local.effort || cached?.effort || null,
@@ -600,10 +601,7 @@ export class AgyClient extends EventEmitter {
     const turns = await this.turns(id);
     const snap = { thread: this.thread(id), turns: turns.slice(0, 20) };
     const pending = this.runs.get(id)?.approvals.values().next().value?.action;
-    if (pending) {
-      snap.pendingAction = pending;
-      snap.thread.status = { type: 'active', activeFlags: ['waitingOnApproval'] };
-    }
+    if (pending) snap.pendingAction = pending;
     const current = turns[0];
     if (current?.status === 'inProgress')
       snap.activity = {

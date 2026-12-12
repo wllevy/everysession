@@ -79,6 +79,10 @@ test('task retention keeps recent 500 terminals and every task needing attention
     ])
       insert.run(id, 'd', 'b', 's', 'send', '{}', state, 'null', 0, 0, deviceState);
     s.db.exec('COMMIT');
+    s.db.exec('UPDATE jobs SET synced=42');
+    const overflow = s.jobPage({ since: 42 });
+    assert.equal(overflow.reset, true);
+    assert.ok(overflow.rows.some((r) => r.id === 'queued'));
     assert.equal(s.jobs().length, 206);
     assert.equal(s.jobs({ active: true }).length, 6);
     assert.equal(s.pruneJobs(now), 4500);
@@ -121,9 +125,55 @@ test('schema migration keeps rows, derives state and resets noisy unread markers
     assert.equal(rows.finished.unread, true);
     assert.equal(rows.stale.unread, false);
     assert.equal(rows.asking.state, 'input');
-    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 5);
     assert.equal(s.viewedAll().length, 1);
     assert.equal(s.sessions().filter((r) => r.unread).length, 0);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('device metadata survives v4 migration and exceeds the old combined preference limit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'devices-'));
+  let s = new Storage(dir);
+  try {
+    s.pref('deviceRegistry', { first: { name: 'Original' } });
+    s.db.exec('DROP TABLE device_registry; PRAGMA user_version=4');
+    s.close();
+    s = new Storage(dir);
+    assert.equal(s.prefs().deviceRegistry, undefined);
+    for (let i = 1; i <= 6; i++) s.rememberDevice(String(i), { name: 'x'.repeat(2000) });
+    s.close();
+    s = new Storage(dir);
+    assert.equal(s.deviceRegistry().size, 7);
+    assert.equal(s.deviceRegistry().get('first').name, 'Original');
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a complete index retains older approvals, pins and unread results beyond the history limit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'large-index-')),
+    s = new Storage(dir);
+  try {
+    const rows = Array.from({ length: 1004 }, (_, i) => ({
+      id: String(i),
+      updatedAt: i,
+      title: 'Title',
+      status: { type: 'idle' },
+    }));
+    rows[0].attention = 'approval';
+    s.pref('pins', [{ device: 'd', backend: 'b', session: '1' }]);
+    s.saveSessions('d', 'b', [rows[2]]);
+    s.turnFinished('d', 'b', '2');
+    s.saveSessions('d', 'b', rows, true);
+    const index = new Map(s.sessions().map((r) => [r.id, r]));
+    assert.equal(index.get('0').state, 'approval');
+    assert.ok(index.has('1'));
+    assert.equal(index.get('2').unread, true);
+    assert.equal(index.has('3'), false);
   } finally {
     s.close();
     rmSync(dir, { recursive: true, force: true });

@@ -48,14 +48,16 @@ export class Journal {
   // An earlier submission to the same session has not been accepted yet. An
   // uncertain one is never submitted again, so later ones need not wait for it.
   blocked(r) {
-    return this.records.some(
-      (p) =>
-        p !== r &&
+    for (const p of this.records) {
+      if (p === r) break;
+      if (
         p.backend === r.backend &&
         p.args.session === r.args.session &&
-        ['queued', 'sending'].includes(p.state) &&
-        p.created < r.created,
-    );
+        ['queued', 'sending'].includes(p.state)
+      )
+        return true;
+    }
+    return false;
   }
   queue(backend, session) {
     return this.records

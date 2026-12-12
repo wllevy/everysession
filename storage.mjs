@@ -14,6 +14,9 @@ import { join } from 'node:path';
 import { sessionState, isActive } from './public/js/session-state.js';
 // Removal tombstones let clients sync the index incrementally; older clients reload it.
 const REMOVAL_RETENTION = 30 * 86400000;
+// A completion also serves as the acknowledgement version, even for two
+// transitions observed in the same millisecond.
+const nextFinish = (row, now) => Math.max(now, (row.viewedAt || 0) + 1, (row.finishedAt || 0) + 1);
 const terminalDevice = "'completed','failed','interrupted','cancelled','legacy'";
 const finishedJob = `(state='removed' OR (state='done' AND (method!='send' OR device_state IN (${terminalDevice}))))`;
 const activeJob = `(state!='removed' AND COALESCE(device_state,'')!='cancelled' AND ((method='send' AND COALESCE(device_state,'') NOT IN (${terminalDevice})) OR (method!='send' AND state!='done')))`;
@@ -157,6 +160,31 @@ export class Storage {
         PRAGMA user_version=4;
         COMMIT;`);
     }
+    if (version < 5) {
+      this.db.exec(`BEGIN;
+        CREATE TABLE IF NOT EXISTS device_registry(id TEXT PRIMARY KEY, info TEXT NOT NULL);
+        INSERT OR REPLACE INTO device_registry SELECT j.key,j.value FROM prefs p,
+          json_each(p.value) j WHERE p.key='deviceRegistry';
+        DELETE FROM prefs WHERE key='deviceRegistry';
+        DELETE FROM session_removals AS d WHERE EXISTS (
+          SELECT 1 FROM sessions s WHERE s.device=d.device AND s.backend=d.backend AND s.id=d.id);
+        PRAGMA user_version=5;
+        COMMIT;`);
+      this.resetIndexEpoch();
+    }
+  }
+  rememberDevice(id, info) {
+    const text = JSON.stringify(info);
+    this.reserve(Buffer.byteLength(text) + 1024);
+    this.db.prepare('INSERT OR REPLACE INTO device_registry VALUES(?,?)').run(id, text);
+  }
+  deviceRegistry() {
+    return new Map(
+      this.db
+        .prepare('SELECT * FROM device_registry')
+        .all()
+        .map((r) => [r.id, JSON.parse(r.info)]),
+    );
   }
   getSettings() {
     const global = Object.create(null);
@@ -352,34 +380,46 @@ export class Storage {
         }
       : null;
   }
+  // The append-only job row order also breaks ties within a millisecond.
+  queued(device) {
+    return this.db
+      .prepare("SELECT id FROM jobs WHERE device=? AND state='queued' ORDER BY rowid")
+      .all(device)
+      .map((r) => this.findJob(r.id));
+  }
   jobs(filters = {}) {
-    const fields = ['device', 'backend', 'session'].filter((k) => filters[k]);
+    return this.jobPage(filters).rows;
+  }
+  jobPage(filters = {}) {
+    const fields = ['id', 'device', 'backend', 'session'].filter((k) => filters[k]);
     const where = fields.length ? fields.map((k) => k + '=?').join(' AND ') : '1';
     const params = fields.map((k) => filters[k]);
     const active = filters.active === true || filters.active === '1';
     const recent = Math.max(0, Math.min(500, Number(filters.recent ?? 200)));
-    if (Number(filters.since) > 0)
-      return this.db
-        .prepare(`SELECT * FROM jobs WHERE ${where} AND synced>=? ORDER BY created DESC LIMIT 500`)
-        .all(...params, Number(filters.since))
-        .map((r) => ({
-          ...r,
-          device_error: decodeDeviceError(r.device_error),
-          args: JSON.parse(r.args),
-          result: JSON.parse(r.result || 'null'),
-        }));
+    const since = Number(filters.since);
+    const delta =
+      since > 0 &&
+      this.db
+        .prepare(`SELECT * FROM jobs WHERE ${where} AND synced>=? ORDER BY created DESC LIMIT 501`)
+        .all(...params, since);
+    // Advancing a cursor over a truncated delta would lose older active jobs.
+    const reset = delta && delta.length > 500;
     const sql = active
       ? `SELECT * FROM jobs WHERE ${where} AND ${activeJob} ORDER BY created DESC`
       : `SELECT * FROM jobs WHERE ${where} AND (${activeJob} OR id IN (SELECT id FROM jobs WHERE ${where} AND NOT ${activeJob} ORDER BY MAX(updated,COALESCE(device_updated,0)) DESC LIMIT ?)) ORDER BY created DESC`;
-    return this.db
-      .prepare(sql)
-      .all(...(active ? params : [...params, ...params, recent]))
-      .map((r) => ({
+    const records =
+      delta && !reset
+        ? delta
+        : this.db.prepare(sql).all(...(active ? params : [...params, ...params, recent]));
+    return {
+      ...(reset && { reset: true }),
+      rows: records.map((r) => ({
         ...r,
         device_error: decodeDeviceError(r.device_error),
         args: JSON.parse(r.args),
         result: JSON.parse(r.result || 'null'),
-      }));
+      })),
+    };
   }
   pruneJobs(now = Date.now()) {
     return this.db
@@ -496,13 +536,30 @@ export class Storage {
     const rows = [],
       removed = [],
       now = Date.now();
-    const wanted = [...incoming].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 1000);
+    let wanted = incoming;
+    if (complete && incoming.length > 1000) {
+      const pins = new Set(
+        (this.prefs().pins || [])
+          .filter((p) => p.device === device && p.backend === backend)
+          .map((p) => p.session),
+      );
+      wanted = [...incoming]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .filter((r, i) => {
+          if (i < 1000 || pins.has(r.id) || isActive(sessionState(r))) return true;
+          const old = previous.get(r.id);
+          return old && (isActive(old.state) || old.finishedAt > old.viewedAt);
+        });
+    }
     // Reserve before the transaction: eviction must not be rolled back with an index update.
     this.reserve(Buffer.byteLength(JSON.stringify(wanted)) + 4096);
     this.db.exec('BEGIN');
     try {
       const insert = this.db.prepare(
         'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state,execution,archived) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      );
+      const restore = this.db.prepare(
+        'DELETE FROM session_removals WHERE device=? AND backend=? AND id=?',
       );
       for (const r of wanted) {
         const old = previous.get(r.id),
@@ -527,6 +584,7 @@ export class Storage {
           !!old.derived !== !!r.status.derived ||
           old.state !== state;
         if (!changed) continue;
+        if (!old) restore.run(device, backend, r.id);
         insert.run(
           device,
           backend,
@@ -543,7 +601,9 @@ export class Storage {
           r.attention ?? null,
           // A session first seen by the hub starts out read.
           old?.viewedAt ?? now,
-          old && isActive(old.state) && state === 'idle' ? now : (old?.finishedAt ?? null),
+          old && isActive(old.state) && state === 'idle'
+            ? nextFinish(old, now)
+            : (old?.finishedAt ?? null),
           now,
           Number(!!r.status.derived),
           state,
@@ -576,14 +636,21 @@ export class Storage {
     return { rows: this.sessions(device, backend).filter((r) => changed.has(r.id)), removed };
   }
   // Marks finished turns as seen. Returns the rows whose unread state changed.
-  viewed(device, backend, id) {
-    return this.markViewed(
+  completion(device, backend, id) {
+    return (
       this.db
-        .prepare(
-          'SELECT * FROM sessions WHERE device=? AND backend=? AND id=? AND finishedAt>viewedAt',
-        )
-        .all(device, backend, id),
+        .prepare('SELECT finishedAt FROM sessions WHERE device=? AND backend=? AND id=?')
+        .get(device, backend, id)?.finishedAt ?? null
     );
+  }
+  viewed(device, backend, id, finishedAt) {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM sessions WHERE device=? AND backend=? AND id=? AND state='idle' AND finishedAt>viewedAt",
+      )
+      .get(device, backend, id);
+    if (!row || (finishedAt !== undefined && row.finishedAt !== finishedAt)) return [];
+    return this.markViewed([row]);
   }
   viewedAll() {
     return this.markViewed(
@@ -596,19 +663,20 @@ export class Storage {
     const r = this.db
       .prepare('SELECT * FROM sessions WHERE device=? AND backend=? AND id=?')
       .get(device, backend, id);
-    if (!r || (r.finishedAt || 0) > (r.viewedAt || 0)) return [];
+    if (!r) return [];
+    const finishedAt = nextFinish(r, now);
     this.db
       .prepare('UPDATE sessions SET finishedAt=?,syncedAt=? WHERE device=? AND backend=? AND id=?')
-      .run(now, now, device, backend, id);
-    return [this.row({ ...r, finishedAt: now })];
+      .run(finishedAt, now, device, backend, id);
+    return [this.row({ ...r, finishedAt })];
   }
   markViewed(target) {
     const now = Date.now();
     const update = this.db.prepare(
       'UPDATE sessions SET viewedAt=?,syncedAt=? WHERE device=? AND backend=? AND id=?',
     );
-    for (const r of target) update.run(now, now, r.device, r.backend, r.id);
-    return target.map((r) => this.row({ ...r, viewedAt: now }));
+    for (const r of target) update.run(r.finishedAt, now, r.device, r.backend, r.id);
+    return target.map((r) => this.row({ ...r, viewedAt: r.finishedAt }));
   }
   close() {
     this.db.close();

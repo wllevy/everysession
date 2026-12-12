@@ -9,6 +9,8 @@ import { basename, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { bridgeFile } from '../shared/paths.mjs';
+import { taskCode } from '../public/js/task-state.js';
+import { sessionState } from '../public/js/session-state.js';
 const HELP = `everysession-bridge connects to agents on any device through the EverySession Hub.
 Sessions use the permission policy configured on their device.
 
@@ -180,7 +182,8 @@ async function action(target, method, args = {}) {
     args,
   });
 }
-const findTask = async (id) => (await call('tasks')).rows.find((t) => t.id === id);
+const findTask = async (id) =>
+  (await call('tasks?id=' + encodeURIComponent(id))).rows.find((t) => t.id === id);
 // Actions other than send settle when the hub records the device's result.
 async function settle(id, timeout = 120) {
   for (const end = Date.now() + timeout * 1000; Date.now() < end; await sleep(1000)) {
@@ -268,10 +271,10 @@ async function send(target, text, files) {
 
 // ---------- reading answers ----------
 function stateOf(live) {
-  if (live.pendingAction) return live.pendingAction.kind === 'input' ? 'input' : 'approval';
-  if (live.thread?.status?.type === 'active' || live.turns?.[0]?.status === 'inProgress')
-    return 'running';
-  return 'idle';
+  return (
+    live.thread?.state ||
+    sessionState({ ...live.thread, pendingAction: live.pendingAction, turns: live.turns })
+  );
 }
 const read = (target, method, args = {}) =>
   call('read', {
@@ -383,10 +386,11 @@ async function waitFor(ref, timeout) {
     if (taskId) {
       const t = await findTask(taskId);
       if (!t) throw new Exit('Task not found: ' + taskId);
-      if (['error', 'removed', 'uncertain'].includes(t.hubState) || t.deviceState === 'uncertain')
+      const code = taskCode(t);
+      if (['error', 'cancelled', 'uncertain'].includes(code))
         throw new Exit(`Task did not complete: ${t.error || t.deviceState || t.hubState}`);
       say(t.deviceState || t.hubState);
-      if (TERMINAL.includes(t.deviceState)) outcome = t.deviceState;
+      if (TERMINAL.includes(code)) outcome = code;
     }
     if (!outcome) {
       const live = await read(target, 'live');
@@ -395,7 +399,11 @@ async function waitFor(ref, timeout) {
       const queued =
         !taskId &&
         (await call('tasks?active=1')).rows.some(
-          (t) => t.session === target.session && t.method === 'send',
+          (t) =>
+            t.device === target.device &&
+            t.backend === target.backend &&
+            t.session === target.session &&
+            t.method === 'send',
         );
       if (!taskId) say(queued && state === 'idle' ? 'queued' : state);
       if (state === 'input' || state === 'approval') outcome = state;

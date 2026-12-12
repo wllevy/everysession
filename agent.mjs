@@ -409,7 +409,10 @@ if (
   await startConnector(
     JSON.parse(
       readFileSync(
-        process.env.EVERYSESSION_CONFIG || process.argv[2] || defaultAgentConfig,
+        process.env.EVERYSESSION_AGENT_CONFIG ||
+          process.env.EVERYSESSION_CONFIG ||
+          process.argv[2] ||
+          defaultAgentConfig,
         'utf8',
       ),
     ),

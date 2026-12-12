@@ -188,9 +188,12 @@ test('Antigravity grants permissions and adds the CLI skip flag only in yolo mod
             toolCall: { title: 'Write a file' },
           };
           const first = cli.agentRequest('session/request_permission', permission);
+          cli.listedIds = new Set(['session']);
+          assert.equal((await backend.row('session')).attention, 'approval');
           const [id] = run.approvals.keys();
           assert.equal(run.approvals.get(id).action.canApprove, true);
           assert.deepEqual(await backend.respond('session', id, 'decline'), { ok: true });
+          assert.equal((await backend.row('session')).attention, null);
           assert.deepEqual(await first, { outcome: { outcome: 'selected', optionId: 'no' } });
           const second = cli.agentRequest('session/request_permission', permission);
           const [next] = run.approvals.keys();

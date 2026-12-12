@@ -42,20 +42,27 @@ export async function connectEvents() {
       await mergeIndex(JSON.parse(e.data));
       const s = getState(),
         row = s.rows.find((r) => targetKey(r) === targetKey(s.route)),
-        live = s.views[targetKey(s.route)]?.live;
+        view = s.views[targetKey(s.route)],
+        live = view?.live;
       if (!s.route.session || document.hidden || !row) return;
       if (
-        live &&
-        (row.updatedAt !== live.thread.updatedAt || stateOf(row) !== stateOf(live.thread))
+        !live ||
+        row.updatedAt !== live.thread.updatedAt ||
+        stateOf(row) !== stateOf(live.thread) ||
+        (row.unread && row.finishedAt !== view.finishedAt)
       )
         liveUpdates(s.route);
-      else await markViewed(s.route);
     }),
   );
   source.addEventListener('task', (e) => mergeTask(JSON.parse(e.data)));
   source.addEventListener(
     'read',
-    guard((e) => receiveRead(JSON.parse(e.data))),
+    guard(async (e) => {
+      const message = JSON.parse(e.data);
+      receiveRead(message);
+      if (message.method === 'live')
+        await markViewed({ ...message, session: message.args.session });
+    }),
   );
   const change = (e) => {
     const event = JSON.parse(e.data),

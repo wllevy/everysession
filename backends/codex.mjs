@@ -174,6 +174,13 @@ export class CodexBackend extends Backend {
   async threadState(thread, fromSnapshot = false) {
     if (this.client.desktopThread && !fromSnapshot)
       thread = await this.client.desktopThread(thread);
+    if (!thread.desktopOwned && this.requests?.size) {
+      const pending = [...this.requests.values()].find((p) => p.params.threadId === thread.id);
+      if (pending) {
+        const flag = pending.method === inputMethod ? 'waitingOnUserInput' : 'waitingOnApproval';
+        thread = { ...thread, status: { type: 'active', activeFlags: [flag] } };
+      }
+    }
     return this.decorate(thread);
   }
   async interruptRunning(session) {

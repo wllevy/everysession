@@ -172,6 +172,7 @@ function saveIndex() {
   else if (!indexTimer) indexTimer = setTimeout(flushIndex, 2000 - (Date.now() - lastIndexSave));
 }
 window.addEventListener('pagehide', flushIndex);
+let indexFlight;
 function applyIndex(rows, removed = []) {
   const merged = new Map(state.rows.map((r) => [targetKey(r), r]));
   for (const r of rows) merged.set(targetKey(r), r);
@@ -181,6 +182,10 @@ function applyIndex(rows, removed = []) {
 export function mergeIndex(delta) {
   if (delta.reload) return syncIndex(true);
   if (!delta.rows?.length && !delta.removed?.length) return;
+  if (indexFlight) {
+    for (const row of delta.rows || []) indexFlight.changes.set(targetKey(row), row);
+    for (const row of delta.removed || []) indexFlight.changes.set(targetKey(row), null);
+  }
   setState({ rows: applyIndex(delta.rows || [], delta.removed) });
   saveIndex();
 }
@@ -189,12 +194,27 @@ export async function syncStatus() {
   setState({ devices, storage, pins, version, uploadMiB: uploadMiB ?? 20, auth: true });
 }
 export async function syncIndex(full = false) {
-  const r = await api('sessions' + (indexSince && !full ? '?since=' + indexSince : ''));
-  indexSince = r.serverTime;
-  setState({ rows: r.delta ? applyIndex(r.rows, r.removed) : r.rows, synced: true });
-  saveIndex();
+  const flight = { full: full || indexFlight?.full, changes: new Map() };
+  indexFlight = flight;
+  try {
+    const r = await api('sessions' + (indexSince && !flight.full ? '?since=' + indexSince : ''));
+    if (indexFlight !== flight) return;
+    const rows = r.delta ? applyIndex(r.rows, r.removed) : r.rows;
+    // Pushes received during this HTTP request take precedence over its snapshot.
+    const merged = new Map(rows.map((row) => [targetKey(row), row]));
+    for (const [key, row] of flight.changes) {
+      if (row) merged.set(key, row);
+      else merged.delete(key);
+    }
+    indexSince = r.serverTime;
+    setState({ rows: [...merged.values()], synced: true });
+    saveIndex();
+  } finally {
+    if (indexFlight === flight) indexFlight = null;
+  }
 }
-let taskRevision = 0;
+let taskRevision = 0,
+  taskRequest = 0;
 const taskVersions = new Map();
 function taskSnapshot(rows) {
   const all = [...rows].sort((a, b) => b.updated - a.updated);
@@ -212,10 +232,12 @@ export function mergeTask(task) {
   setState({ tasks: taskSnapshot(rows.values()) });
 }
 export async function syncTasks() {
-  const revision = taskRevision,
+  const request = ++taskRequest,
+    revision = taskRevision,
     since = tasksSince,
     r = await api('tasks' + (since ? '?since=' + since : ''));
-  const rows = new Map(since ? state.tasks.map((t) => [t.id, t]) : []);
+  if (request !== taskRequest) return;
+  const rows = new Map(since && !r.reset ? state.tasks.map((t) => [t.id, t]) : []);
   for (const t of r.rows) rows.set(t.id, t);
   // Task events that arrived while the request was in flight are newer.
   for (const t of state.tasks) if ((taskVersions.get(t.id) || 0) > revision) rows.set(t.id, t);
@@ -250,6 +272,7 @@ export function receiveRead({ device, backend, method, args, value }) {
       live: value.data,
       ...(history !== previous.history ? { history } : {}),
       cached: value.cached,
+      finishedAt: value.finishedAt,
       syncedAt: value.syncedAt,
       error: null,
     });
@@ -294,11 +317,22 @@ export async function loadLive(target, force = false) {
 export async function markViewed(target) {
   const key = targetKey(target),
     row = state.rows.find((r) => targetKey(r) === key);
-  if (!document.hidden && targetKey(state.route) === key && row?.unread)
+  const view = state.views[key];
+  if (
+    !document.hidden &&
+    targetKey(state.route) === key &&
+    row?.unread &&
+    !view?.cached &&
+    !view?.error &&
+    view?.live?.thread?.state === 'idle' &&
+    row.finishedAt != null &&
+    view.finishedAt === row.finishedAt
+  )
     await api('viewed', {
       device: target.device,
       backend: target.backend,
       session: target.session,
+      finishedAt: view.finishedAt,
     });
 }
 export async function markAllViewed() {

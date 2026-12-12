@@ -33,6 +33,7 @@ export function createDevices({
   onBridge,
 }) {
   const peers = new Map(),
+    connecting = new Map(),
     pending = new Map();
   const task = (id) => {
     const j = store.findJob(id);
@@ -87,19 +88,20 @@ export function createDevices({
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      peers.get(id)?.ws.close();
+      connecting.get(id)?.ws.terminate();
       const peer = {
         ws,
         lastSeen: Date.now(),
         info: { name: config.devices[id].name, backends: [] },
       };
-      peers.set(id, peer);
+      connecting.set(id, peer);
       ws.on('pong', () => (peer.lastSeen = Date.now()));
       ws.on('message', (raw) => {
         try {
           const m = JSON.parse(raw);
+          if (peers.get(id) !== peer && (connecting.get(id) !== peer || m.type !== 'hello')) return;
           if (m.type === 'hello') {
-            if (m.protocol !== 2) {
+            if (m.protocol !== 2 || !Array.isArray(m.backends)) {
               ws.close(1008, 'Connector protocol 2 required');
               return;
             }
@@ -112,12 +114,23 @@ export function createDevices({
               backends: m.backends || [],
               push: m.push || [],
             };
-            const registry = store.prefs().deviceRegistry || {};
-            registry[id] = { ...peer.info, lastSeen: peer.lastSeen };
-            store.pref('deviceRegistry', registry);
+            try {
+              store.rememberDevice(id, { ...peer.info, lastSeen: peer.lastSeen });
+            } catch (error) {
+              console.error('EverySession device registry:', id, error.message);
+            }
+            connecting.delete(id);
+            const old = peers.get(id);
+            if (old && old !== peer) {
+              disconnect();
+              old.ws.close();
+            }
+            peers.set(id, peer);
             onHello(id, peer.info);
-            for (const j of store.jobs().filter((j) => j.device === id && j.state === 'queued'))
-              void dispatch(j);
+            // Dispatch sends synchronously up to the first RPC await, in FIFO order,
+            // before an incoming HTTP request can overtake the backlog.
+            for (const j of store.queued(id))
+              void dispatch(j).catch((e) => console.error('EverySession dispatch:', e.message));
             emit('devices', {});
           } else if (m.type === 'result') {
             const p = pending.get(m.id);
@@ -179,7 +192,13 @@ export function createDevices({
       });
       ws.on('error', () => {});
       ws.on('close', () => {
-        if (peers.get(id) !== peer) return;
+        if (connecting.get(id) === peer) connecting.delete(id);
+        if (peers.get(id) === peer) {
+          disconnect();
+          emit('devices', {});
+        }
+      });
+      function disconnect() {
         peers.delete(id);
         for (const [key, p] of pending)
           if (p.device === id) {
@@ -187,8 +206,7 @@ export function createDevices({
             pending.delete(key);
             p.reject(appError('deviceDisconnected'));
           }
-        emit('devices', {});
-      });
+      }
     });
   });
   return {
@@ -197,34 +215,33 @@ export function createDevices({
     dispatch,
     task,
     status() {
-      const saved = store.prefs().deviceRegistry || {};
+      const saved = store.deviceRegistry();
       return Object.entries(config.devices).map(([id, d]) => ({
         id,
         name: d.name,
         backends: [],
-        ...saved[id],
+        ...saved.get(id),
         ...(peers.get(id)?.info || {}),
-        lastSeen: peers.get(id)?.lastSeen || saved[id]?.lastSeen,
+        lastSeen: peers.get(id)?.lastSeen || saved.get(id)?.lastSeen,
         online: peers.has(id),
       }));
     },
     tasks(filters = {}) {
-      return store
-        .jobs(filters)
-        .map(taskRow)
-        .filter(
-          (t) =>
-            ['device', 'backend', 'session'].every((k) => !filters[k] || filters[k] === t[k]) &&
-            (!filters.active || activeTask(t)),
-        );
+      const page = store.jobPage(filters);
+      return {
+        ...page,
+        rows: page.rows.map(taskRow).filter((t) => !filters.active || activeTask(t)),
+      };
     },
     heartbeat() {
+      for (const p of connecting.values()) if (Date.now() - p.lastSeen > 15000) p.ws.terminate();
       for (const p of peers.values()) {
         if (Date.now() - p.lastSeen > 75000) p.ws.terminate();
         else p.ws.ping();
       }
     },
     close() {
+      for (const p of connecting.values()) p.ws.terminate();
       for (const p of peers.values()) p.ws.terminate();
       for (const p of pending.values()) {
         clearTimeout(p.timer);

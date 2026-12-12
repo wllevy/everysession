@@ -199,6 +199,7 @@ test('native questions preserve question IDs, reject stale answers, and respond 
     },
   });
   assert.equal((await b.snapshot('t')).pendingAction.questions.length, 2);
+  assert.equal((await b.row('t')).attention, 'input');
   await assert.rejects(b.respond('other', '42', { a: 'one', b: 'two' }), {
     code: 'approvalResolved',
   });
@@ -222,7 +223,9 @@ test('web approvals answer with one-time decisions and other approvals fail expl
     params: { threadId: 't', command: 'echo example', availableDecisions: ['accept', 'decline'] },
   });
   assert.equal((await b.snapshot('t')).pendingAction.kind, 'approval');
+  assert.equal((await b.row('t')).attention, 'approval');
   await b.respond('t', '1', 'accept');
+  assert.equal((await b.row('t')).attention, null);
   assert.deepEqual(messages[0], { id: 1, result: { decision: 'accept' } });
   c.emit('serverRequest', {
     id: 2,

@@ -65,7 +65,7 @@ test('slow live and history reads show saved conversations, share one RPC, and p
   }
 });
 
-test('fresh read events replace cached history and cannot be overwritten by older HTTP responses', async () => {
+function browserStore() {
   let answer;
   const context = {
     parseRoute,
@@ -91,10 +91,48 @@ test('fresh read events replace cached history and cannot be overwritten by olde
     .replace(/^import[\s\S]*?;\r?\n/gm, '')
     .replace(/^export /gm, '');
   vm.runInContext(
-    source + '\nglobalThis.store = { getState, loadLive, loadHistory, receiveRead };',
+    source +
+      '\nglobalThis.store = { getState,setState,syncIndex,mergeIndex,markViewed,loadLive,loadHistory,receiveRead,flushIndex };',
     context,
   );
-  const store = context.store,
+  return { context, store: context.store, answer: (value) => answer(value) };
+}
+
+test('an old index response cannot undo a pushed approval or deletion and only fresh results count as seen', async () => {
+  const { store, answer, context } = browserStore();
+  const route = { device: 'd', backend: 'b', session: 'a' },
+    row = { ...route, id: 'a', state: 'idle' },
+    other = { device: 'd', backend: 'b', id: 'b' };
+  const sync = store.syncIndex(true);
+  store.mergeIndex({ rows: [{ ...row, state: 'approval' }], removed: [other] });
+  answer({ rows: [row, other], serverTime: 1 });
+  await sync;
+  store.flushIndex();
+  assert.equal(store.getState().rows.length, 1);
+  assert.equal(store.getState().rows[0].state, 'approval');
+  const acknowledgements = [];
+  context.document.hidden = false;
+  context.api = async (path, body) => acknowledgements.push([path, body.finishedAt]);
+  store.setState({ route, rows: [{ ...row, unread: true, finishedAt: 2 }] });
+  for (const [cached, finishedAt] of [
+    [true, 2],
+    [false, 1],
+    [false, 2],
+  ]) {
+    store.receiveRead({
+      ...route,
+      method: 'live',
+      args: { session: 'a' },
+      value: { cached, finishedAt, syncedAt: 10, data: { thread: row, turns: [] } },
+    });
+    await store.markViewed(route);
+    assert.equal(acknowledgements.length, !cached && finishedAt === 2 ? 1 : 0);
+  }
+  assert.deepEqual(acknowledgements, [['viewed', 2]]);
+});
+
+test('fresh read events replace cached history and cannot be overwritten by older HTTP responses', async () => {
+  const { store, answer } = browserStore(),
     target = { device: 'd', backend: 'b', session: 's' };
   const live = store.loadLive(target);
   const value = (text, syncedAt) => ({
@@ -219,5 +257,40 @@ test('a relative path written from a subdirectory finds the nearest file below t
     assert.deepEqual(await findBelow(root, '../configs/x.json'), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Hub refresh preserves pushes and a deleted live read cannot repopulate the cache', async () => {
+  const pending = new Map(),
+    snapshots = [];
+  const sessions = createSessions({
+    devices: {
+      peers: new Map([['d', {}]]),
+      rpc: (_d, _b, method) => new Promise((resolve) => pending.set(method, resolve)),
+    },
+    store: {
+      get: () => null,
+      eraseSessionCache() {},
+      saveSessions(_d, _b, rows) {
+        snapshots.push(rows);
+        return { rows: [], removed: [] };
+      },
+    },
+    emit() {},
+  });
+  try {
+    const old = { id: 'a', status: { type: 'idle' } },
+      approval = { ...old, attention: 'approval' };
+    const refresh = sessions.refresh('d', 'b');
+    sessions.push('d', 'b', [approval, { ...old, id: 'new' }]);
+    const live = sessions.read('d', 'b', 'live', { session: 'removed' });
+    sessions.push('d', 'b', [], ['removed']);
+    pending.get('index')({ complete: true, rows: [old, { ...old, id: 'removed' }] });
+    pending.get('live')({ thread: { ...old, id: 'removed' }, turns: [] });
+    await assert.rejects(live, { code: 'sessionDeleted' });
+    await refresh;
+    assert.deepEqual(snapshots.at(-1), [approval, { ...old, id: 'new' }]);
+  } finally {
+    sessions.close();
   }
 });

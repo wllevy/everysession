@@ -1,4 +1,5 @@
 import { indexRow, projectLive } from '../shared/project.mjs';
+import { appError } from '../shared/errors.mjs';
 import { sessionState } from '../public/js/session-state.js';
 // Live snapshots carry the same canonical state as index rows, including cached ones.
 function withState(value) {
@@ -27,26 +28,40 @@ export function createSessions({ store, devices, emit, browsers }) {
   };
   async function refresh(device, backend) {
     const k = key(device, backend);
-    if (refreshes.has(k)) return refreshes.get(k);
+    const peer = devices.peers.get(device);
+    if (!peer) return;
+    const prior = refreshes.get(k);
+    if (prior?.peer === peer) return prior.promise;
+    // Keep changes made during a slow list RPC, including brand-new sessions.
+    const pending = { peer, overrides: new Map() };
+    refreshes.set(k, pending);
     last.set(k, Date.now());
-    const run = (async () => {
-      const peer = devices.peers.get(device);
-      if (!peer) return;
+    pending.promise = (async () => {
       const result = await devices.rpc(device, backend, 'index');
       if (devices.peers.get(device) !== peer) return;
-      publish(
-        store.saveSessions(
-          device,
-          backend,
-          result.rows.filter((row) => present(device, backend, row)),
-          result.complete,
-        ),
+      const rows = new Map(result.rows.map((r) => [r.id, r]));
+      for (const [id, row] of pending.overrides) rows.set(id, row);
+      const delta = store.saveSessions(
+        device,
+        backend,
+        [...rows.values()].filter((row) => present(device, backend, row)),
+        result.complete,
       );
+      invalidateReads(delta);
+      publish(delta);
     })()
       .catch((e) => console.error('EverySession index:', device, backend, e.message))
-      .finally(() => refreshes.delete(k));
-    refreshes.set(k, run);
-    return run;
+      .finally(() => {
+        if (refreshes.get(k) === pending) refreshes.delete(k);
+      });
+    return pending.promise;
+  }
+  function invalidateReads(delta) {
+    if (!reads.size) return;
+    for (const row of [...delta.rows, ...delta.removed]) {
+      const id = sessionKey(row.device, row.backend, row.id);
+      for (const read of reads.values()) if (read.liveKey === id) read.stale = true;
+    }
   }
   function schedule(device, backend) {
     const k = key(device, backend);
@@ -95,24 +110,37 @@ export function createSessions({ store, devices, emit, browsers }) {
       liveSlots.delete(oldest);
     }
   }
-  async function readFresh(device, backend, method, args) {
+  async function readFresh(device, backend, method, args, pending) {
     const cacheKey = JSON.stringify([device, backend, method, args]);
     try {
-      const result = await devices.rpc(device, backend, method, args);
-      if (deleted.has(sessionKey(device, backend, args.session))) throw appError('sessionDeleted');
+      let result;
+      // A newer push or a short turn may have completed while a live RPC was
+      // in flight. Retry once, without letting continuous writes starve reads.
+      const completion = () =>
+        method === 'live' ? store.completion?.(device, backend, args.session) : null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const before = completion();
+        pending.stale = false;
+        result = await devices.rpc(device, backend, method, args);
+        if (deleted.has(sessionKey(device, backend, args.session)))
+          throw appError('sessionDeleted');
+        if (before !== completion()) pending.stale = true;
+        if (!pending.stale) break;
+      }
       const data = method === 'live' ? projectLive(result) : result;
       const value = { data, syncedAt: Date.now() };
       if (method === 'live') {
-        publish(
-          store.saveSessions(device, backend, [
-            {
-              ...indexRow(data.thread),
-              ...(data.pendingAction
-                ? { attention: data.pendingAction.kind === 'input' ? 'input' : 'approval' }
-                : {}),
-            },
-          ]),
-        );
+        if (pending.stale) return { ...withState(value), cached: true };
+        const row = {
+          ...indexRow(data.thread),
+          ...(data.pendingAction
+            ? { attention: data.pendingAction.kind === 'input' ? 'input' : 'approval' }
+            : {}),
+        };
+        refreshes.get(key(device, backend))?.overrides.set(row.id, row);
+        const delta = store.saveSessions(device, backend, [row]);
+        value.finishedAt = completion();
+        publish(delta);
         cacheLive(cacheKey, value);
       } else {
         try {
@@ -137,8 +165,11 @@ export function createSessions({ store, devices, emit, browsers }) {
     const cacheKey = JSON.stringify([device, backend, method, args]);
     let pending = reads.get(cacheKey);
     if (!pending) {
-      pending = { deferred: false };
-      pending.promise = readFresh(device, backend, method, args)
+      pending = {
+        deferred: false,
+        liveKey: method === 'live' ? sessionKey(device, backend, args.session) : null,
+      };
+      pending.promise = readFresh(device, backend, method, args, pending)
         .then((value) => {
           if (pending.deferred && !value.cached)
             emit('read', { device, backend, method, args, value });
@@ -177,6 +208,8 @@ export function createSessions({ store, devices, emit, browsers }) {
     schedule,
     read,
     push(device, backend, rows, removed = []) {
+      const refresh = refreshes.get(key(device, backend));
+      if (refresh) for (const row of rows) refresh.overrides.set(row.id, row);
       for (const id of removed) {
         // Protect against index and live reads that were already on the wire.
         deleted.set(sessionKey(device, backend, id), Date.now() + 5 * 60000);
@@ -189,15 +222,15 @@ export function createSessions({ store, devices, emit, browsers }) {
         }
         store.eraseSessionCache(device, backend, id);
       }
-      publish(
-        store.saveSessions(
-          device,
-          backend,
-          rows.filter((row) => present(device, backend, row)),
-          false,
-          removed,
-        ),
+      const delta = store.saveSessions(
+        device,
+        backend,
+        rows.filter((row) => present(device, backend, row)),
+        false,
+        removed,
       );
+      invalidateReads(delta);
+      publish(delta);
     },
     refreshStale(age = 15000) {
       for (const [d, p] of devices.peers)

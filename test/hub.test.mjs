@@ -63,6 +63,7 @@ test('persistent login, idempotent offline dispatch, device status reconciliatio
     assert.match(stop.code, /^stopOffline$/);
     assert.equal(hub.store.findJob(p.id).state, 'removed');
     await api('/api/action', { ...p, id: 'online-id' });
+    await api('/api/action', { ...p, id: 'second' });
     await hub.close();
     hub = createHub(config);
     await listen();
@@ -105,6 +106,9 @@ test('persistent login, idempotent offline dispatch, device status reconciliatio
       socket.send(JSON.stringify({ type: 'result', id: m.id, result }));
     });
     await new Promise((r) => socket.on('open', r));
+    // A new message can arrive between the handshake and the device hello.
+    await api('/api/action', { ...p, id: 'third' });
+    assert.equal(hub.store.findJob('third').state, 'queued');
     socket.send(
       JSON.stringify({
         type: 'hello',
@@ -116,7 +120,11 @@ test('persistent login, idempotent offline dispatch, device status reconciliatio
         ],
       }),
     );
-    await wait(() => hub.store.findJob('online-id').state === 'done');
+    await wait(() => hub.store.findJob('third').state === 'done');
+    assert.deepEqual(
+      requests.filter((m) => m.method === 'send').map((m) => m.id),
+      ['online-id', 'second', 'third'],
+    );
     assert.equal((await api('/api/status')).devices[0].proxy, true);
     assert.equal((await api('/api/device-proxy?device=test')).active, 'office-relay');
     assert.equal(
@@ -158,7 +166,7 @@ test('persistent login, idempotent offline dispatch, device status reconciliatio
       ).status,
       400,
     );
-    assert.equal(requests.filter((r) => r.method === 'send').length, 1);
+    assert.equal(requests.filter((r) => r.method === 'send').length, 3);
     socket.send(
       JSON.stringify({
         type: 'tasks',
@@ -266,7 +274,10 @@ test('index complete refresh removes stale rows, tracks unread and compares prev
     assert.equal(r.unread, true);
     assert.ok(r.finishedAt >= beforeFinish);
     assert.equal(r.cwd, '/new');
-    assert.equal(store.viewed('d', 'b', 'a').length, 1);
+    const [again] = store.turnFinished('d', 'b', 'a', r.finishedAt);
+    assert.ok(again.finishedAt > r.finishedAt);
+    assert.deepEqual(store.viewed('d', 'b', 'a', r.finishedAt), []);
+    assert.equal(store.viewed('d', 'b', 'a', again.finishedAt).length, 1);
     assert.equal(store.sessions()[0].unread, false);
     assert.equal(store.viewed('d', 'b', 'a').length, 0);
     const delta = store.sessionsSince(beforeFinish);
@@ -280,6 +291,9 @@ test('index complete refresh removes stale rows, tracks unread and compares prev
     assert.deepEqual(store.sessionsSince(beforeRemoval).removed, [
       { device: 'd', backend: 'b', id: 'a' },
     ]);
+    store.saveSessions('d', 'b', [row], true);
+    assert.equal(store.sessionsSince(beforeRemoval).rows.length, 1);
+    assert.deepEqual(store.sessionsSince(beforeRemoval).removed, []);
     // Clients older than the index epoch reload in full.
     assert.equal(store.sessionsSince(1), null);
   } finally {
@@ -396,6 +410,18 @@ test('pushed indexes preserve other sessions, duplicate viewed requests are sile
     hub.store.db.exec('COMMIT');
     const tasks = await (await fetch(base + '/api/tasks', { headers })).json();
     assert.equal(tasks.rows.length, 200);
+    hub.sessions.push('test', 'codex', [], ['b']);
+    const deleted = await fetch(base + '/api/read', {
+      headers,
+      method: 'POST',
+      body: JSON.stringify({
+        device: 'test',
+        backend: 'codex',
+        method: 'live',
+        args: { session: 'b' },
+      }),
+    });
+    assert.equal((await deleted.json()).code, 'sessionDeleted');
     abort.abort();
     await reading;
   } finally {
