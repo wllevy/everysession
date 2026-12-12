@@ -57,6 +57,12 @@ The Windows connector uses Codex's own `app-server proxy` to reach the AF_UNIX c
 
 The connector reports desktop IPC availability in Devices. With IPC it can follow the desktop owner for live state, input, stopping, settings, and native questions. Without IPC, the default Windows daemon can resume desktop sessions once the app releases their writer locks. Browsing alone does not resume a session. The desktop may retain a lock after a turn ends. Unloaded desktop sessions stay read-only while locked, when lock support cannot be confirmed, or with a custom socket.
 
+#### Share the daemon with Codex Desktop on Windows
+
+With the default installation, quit Codex from the system tray and run `deploy\windows\shared-desktop.ps1` in Windows PowerShell. The launcher opens the installed desktop app with your usual profile. The normal shortcut still runs a separate server. Finish any active turns before switching because they cannot move between processes.
+
+This requires the Microsoft Store app, Node.js, and the default EverySession configuration and Codex daemon locations. The launcher sets `CODEX_APP_SERVER_WS_URL` for the app, listens on a random loopback port with a per-launch access path, rejects browser origins and forwards connections through `codex app-server proxy` to the default socket. The relay exits with the app. The shared server has its own environment and tools. Both clients can inherit thread settings and permissions. Check desktop-specific tools separately.
+
 ## Run the connector at logon on Windows
 
 Run `npm ci` in the checkout and configure `%LOCALAPPDATA%\EverySession\agent.json` using the [connector example](../examples/agent.json). From PowerShell, install the [connector task](../deploy/windows/install-connector.ps1) as the Windows user who owns the sessions.

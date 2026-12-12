@@ -53,6 +53,12 @@ Windows 连接器通过 Codex 自带的 `app-server proxy` 访问 AF_UNIX 控制
 
 连接器会自动检测桌面 IPC，并在「设备」里显示它是否可用。IPC 可用时，网页可查看桌面实时状态、发送输入、修改设置、停止轮次并回答原生提问。没有兼容的 IPC 时，Windows 默认共享守护进程可以接续桌面已释放写锁的会话，首次写入时才恢复原会话。桌面仍持有写锁的会话只能查看，即使上一轮已经结束。自定义套接字或无法确认写锁状态时，尚未加载的桌面会话保持只读。
 
+#### 让 Windows 桌面和网页共用一个 Codex 进程
+
+在默认安装目录使用时，从系统托盘退出桌面应用，再用 Windows PowerShell 运行 `deploy\windows\shared-desktop.ps1`。它会启动已安装的 Codex 桌面应用，沿用原来的用户配置。普通入口仍使用桌面应用自己的进程。已在运行的会话无法跨进程迁移，请先等当前轮次结束。
+
+此入口要求 Microsoft Store 版 Codex、Node.js、默认位置的 EverySession 配置和 Codex 守护进程。它通过 `CODEX_APP_SERVER_WS_URL` 把桌面应用连到本机随机端口，使用每次启动独立的访问路径，拒绝来自浏览器页面的连接，再由 `codex app-server proxy` 转发到默认套接字。桌面应用退出后转发随之结束。共享进程使用自己的启动环境和可用工具，权限和设置可能在两个客户端间继承。桌面专属工具需要单独验证。
+
 ## 在 Windows 登录时启动连接器
 
 在项目目录运行 `npm ci`，参考[连接器示例](../examples/agent.json) 填写 `%LOCALAPPDATA%\EverySession\agent.json`。用拥有 Agent 会话的 Windows 用户打开 PowerShell，运行[连接器安装脚本](../deploy/windows/install-connector.ps1)。
