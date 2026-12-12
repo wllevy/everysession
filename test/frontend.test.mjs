@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { handleComposerKey } from '../public/js/composer-keys.js';
 import { createMarkdown } from '../public/js/markdown.js';
 import { parseRoute, routeTo } from '../public/js/router.js';
 import { mergeTurns, prependHistory, layoutTurn } from '../public/js/timeline.js';
@@ -264,6 +265,105 @@ test('Markdown escapes executable input and exposes local files with citations',
   assert.ok(md.render('| A | B |\n| --: | :-- |\n| 1 | 2 |').includes('class="align-right"'));
   assert.ok(!md.render(text).includes(' style='));
 });
+test('the composer sends on Enter but leaves newlines and IME confirmation to the browser', () => {
+  function press(options = {}) {
+    let sent = 0,
+      prevented = false;
+    handleComposerKey(
+      {
+        key: 'Enter',
+        ...options,
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      () => sent++,
+    );
+    return { sent, prevented };
+  }
+  for (const mods of [{}, { ctrlKey: true }, { metaKey: true }])
+    assert.deepEqual(press(mods), { sent: 1, prevented: true });
+  for (const mods of [
+    { shiftKey: true },
+    { shiftKey: true, ctrlKey: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { key: 'Tab' },
+    { altKey: true },
+    { defaultPrevented: true },
+  ])
+    assert.deepEqual(press(mods), { sent: 0, prevented: false });
+  assert.deepEqual(press({ repeat: true }), { sent: 0, prevented: true });
+});
+
+test('display math survives missing bracket escapes and wraps between complete equations', () => {
+  const md = createMarkdown(sandbox.markdownit);
+  const tex = String.raw`\frac{\Delta E}{J}
+=n_{\rm old}-n_{\rm target}+\frac hJ(S_{\rm old}-S_{\rm target}),
+\qquad
+P_{\rm accept}=\min(1,e^{-\Delta E/(k_BT)}).`;
+  for (const [open, close] of [
+    ['[', ']'],
+    ['\\[', '\\]'],
+    ['$$', '$$'],
+  ]) {
+    const text = ['公式如下', open, tex, close, '解释见 [笔记](notes.md)'].join('\n');
+    const rendered = md.render(text);
+    assert.equal(rendered.match(/class="math-display"/g)?.length, 1);
+    assert.equal(rendered.match(/display="block"/g)?.length, 2);
+    assert.equal(rendered.match(/<mfrac>/g)?.length, 2);
+    assert.match(rendered, /<msup>/);
+    assert.match(rendered, /<msub>/);
+    assert.match(rendered, /<mi>min<\/mi>/);
+    assert.doesNotMatch(rendered, /<br>|<em>| style=/);
+    assert.deepEqual(md.files(text), ['notes.md']);
+  }
+  const nested = md.render('$$\\begin{aligned}a&=1,\\qquad b&=2\\end{aligned}$$');
+  assert.match(nested, /<mtable/);
+  assert.equal(nested.match(/<math /g)?.length, 1);
+});
+
+test('Markdown handles inline and display TeX without consuming code, prices, or ordinary brackets', () => {
+  const md = createMarkdown(sandbox.markdownit);
+  const inline = md.render('当 $x_1$ 变化时，\\( y = x_1^2 \\) 也会改变。');
+  assert.equal(inline.match(/<math /g)?.length, 2);
+  assert.doesNotMatch(inline, /display="block"/);
+  assert.match(md.render('\\[\\sqrt{x}\\]'), /<msqrt>/);
+  assert.match(md.render('$$x^2$$'), /<msup>/);
+  assert.match(md.render('[\nE = mc^2\n]'), /<msup>/);
+  assert.match(md.render('> [\n> \\frac{1}{2}\n> ]'), /<mfrac>/);
+  assert.match(md.render('- \\[\n  \\frac{1}{2}\n  \\]'), /<mfrac>/);
+  for (const text of [
+    '`$x_i$` and `\\(x\\)`',
+    '```tex\n[\n\\sqrt{x}\n]\n$$x$$\n```',
+    '    $$\\Delta E$$',
+    '[这是链接](./math.md)',
+    '[\n  1, 2,\n  3\n]',
+    '[\n"C:\\\\Users\\\\tmp"\n]',
+    'Prices $5 and $10. Also \\$20.',
+    'export PATH=$HOME/bin:$PATH',
+    '[\n\\frac{1}{2}',
+  ])
+    assert.doesNotMatch(md.render(text), /<math |math-source/, text);
+});
+
+test('math errors leave escaped source and untrusted macros cannot insert active HTML', () => {
+  const md = createMarkdown(sandbox.markdownit);
+  const invalid = md.render('$$\\NO_SUCH_COMMAND{<img src=x>}$$');
+  assert.match(invalid, /math-source/);
+  assert.match(invalid, /&lt;img src=x&gt;/);
+  const html = md.render(
+    [
+      '$\\href{javascript:alert(1)}{link}$',
+      '$\\includegraphics{https://example.org/example.png}$',
+      '$\\text{<script>bad</script>}$',
+      '$\\htmlStyle{color:red}{a}$',
+    ].join('\n'),
+  );
+  assert.doesNotMatch(html, /<(?:a |img|script)| href=| style=/i);
+  assert.match(md.render('$$\\def\\loop{\\loop}\\loop$$'), /math-source/);
+});
+
 test('file paths in inline code and line references open as files', () => {
   const md = createMarkdown(sandbox.markdownit);
   const text = [

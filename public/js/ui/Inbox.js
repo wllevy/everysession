@@ -225,7 +225,8 @@ export function Inbox() {
           <footer class="inbox-footer desktop-only">
             <span><kbd>Ctrl K</kbd> ${t('search')}</span>
             <span><kbd>Alt ↑↓</kbd> ${t('switchSession')}</span>
-            <span><kbd>Ctrl Enter</kbd> ${t('send')}</span>
+            <span><kbd>Enter</kbd> ${t('send')}</span>
+            <span><kbd>Shift Enter</kbd> ${t('newLine')}</span>
             <span><kbd>Esc</kbd> ${t('closePanel')}</span>
             <span class="storage"
               >${t('hubStorage', {

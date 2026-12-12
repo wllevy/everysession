@@ -26,6 +26,7 @@ It does not replace the agents, and your agent logins and API keys stay on each 
 - Set defaults for devices and agents, manage proxy routes, and change browser preferences from [Settings](docs/setup.md#global-settings).
 - **One inbox for all devices.** See each request's device, project, and time since the Hub first saw it. Requests that need the original client are marked. On a phone, tap **Inbox** below the session list, then **Review** to work through available requests oldest first. Each successful submission opens the next request. You can return at any time.
 - **Know where a message will go.** The composer shows if a message answers a question, joins the current turn, waits for the next turn, or stays on the Hub until the device reconnects.
+- **Math and multiline messages.** Use `$…$` or `\(…\)` for inline math and `$$…$$` or `\[…\]` for display math. Formulas in code stay literal. Press Enter to send and Shift+Enter for a new line.
 - **Continue anywhere.** Read the full history with commands and file changes, then send a follow-up, add to a running turn, stop it, compact it, or change model, effort and speed.
 - **Terminal sessions included.** Sessions you started in a terminal show up too. Codex sessions on the shared app-server daemon can be controlled live from the web.
 - **Approvals in the browser.** Approve or decline Codex commands and file edits, answer agent questions, and allow Antigravity tools one request at a time. Nothing runs unattended unless you opt a backend into `yolo`.

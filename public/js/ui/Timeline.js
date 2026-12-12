@@ -22,9 +22,18 @@ async function copyText(text) {
 }
 let renderer;
 export const markdown = () => renderer || (renderer = createMarkdown(window.markdownit));
-export function Markdown({ text, target }) {
-  const content = useMemo(() => markdown().render(text), [text]);
-  const images = useMemo(() => markdown().files(text).filter(imageType).slice(0, 8), [text]);
+export function Markdown({ text, target, user = false }) {
+  const content = useMemo(() => {
+    if (user && !/[\\$]/.test(text)) return '';
+    return markdown().render(text);
+  }, [text, user]);
+  const images = useMemo(
+    () => (user ? [] : markdown().files(text).filter(imageType).slice(0, 8)),
+    [text, user],
+  );
+  // Preserve plain-text prompts and their literal whitespace unless the
+  // message actually contains a formula outside a code span or fence.
+  if (user && !content.includes('<math ')) return html`<${UserText} text=${text} />`;
   return html`<div
       class="markdown"
       dangerouslySetInnerHTML=${{ __html: content }}
@@ -56,7 +65,7 @@ function Turn({ turn, target, activity, canItems, backendName, sent }) {
     layoutTurn(turn, activity, canItems, sent);
   const reply = (r) =>
     html`<div key=${r.id} class="activity-user">
-      <span class="sub">${t('youAdded')}</span>${r.text}
+      <span class="sub">${t('youAdded')}</span><${Markdown} user target=${target} text=${r.text} />
     </div>`;
   return html`<article class="turn" data-turn=${turn.id}>
     ${prompt?.origin === 'notification' &&
@@ -64,7 +73,11 @@ function Turn({ turn, target, activity, canItems, backendName, sent }) {
     ${prompt &&
     prompt.origin !== 'notification' &&
     html`<div class="user-message">
-      <${UserText} text=${prompt.text || prompt.content?.map((c) => c.text).join('\n')} />
+      <${Markdown}
+        user
+        target=${target}
+        text=${prompt.text || prompt.content?.map((c) => c.text).join('\n')}
+      />
       ${[...new Set([...(prompt.images || []), ...attachmentImages(prompt.text)])]
         .slice(0, 8)
         .map((path) => html`<${ImagePreview} key=${path} target=${target} path=${path} />`)}

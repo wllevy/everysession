@@ -19,6 +19,7 @@ import { Icon, IconButton } from '../icons.js';
 import { effortLabel, speedLabel, contextUsage } from '../settings.js';
 import { delivery } from '../inbox.js';
 import { pastedFiles } from '../paste.js';
+import { handleComposerKey } from '../composer-keys.js';
 export function useDraft(target) {
   const key = 'draft:' + targetKey(target),
     [draft, set] = useState(() => saved(key, { text: '', files: [] }));
@@ -37,7 +38,6 @@ export function useDraft(target) {
   };
   return [draft, change];
 }
-const touch = matchMedia('(hover: none)');
 export function Composer({
   target,
   thread,
@@ -185,18 +185,13 @@ export function Composer({
         id="prompt"
         aria-label=${t('sendAPrompt')}
         aria-describedby="delivery-hint"
+        enterkeyhint="send"
         disabled=${hint === 'answerPrivately' || (blocked && pending?.kind === 'input')}
         placeholder=${placeholder}
         value=${draft.text}
         onInput=${(e) => change({ text: e.target.value, requestId: null })}
         onPaste=${paste}
-        onKeyDown=${(e) => {
-          // Phones insert a newline on Enter; desktops send with Ctrl/⌘+Enter.
-          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !touch.matches) {
-            e.preventDefault();
-            void send();
-          }
-        }}
+        onKeyDown=${(e) => handleComposerKey(e, send)}
         rows="1"
       ></textarea>
       <div class="composer-toolbar">
@@ -258,7 +253,7 @@ export function Composer({
             type="button"
             class="send-button primary"
             aria-label=${t('send')}
-            title=${t('sendCtrlEnter')}
+            title=${t('sendShortcut')}
             onClick=${send}
             disabled=${disabled}
             aria-describedby="delivery-hint"

@@ -1459,6 +1459,39 @@ button.shortcut-agent {
   line-height: 1.75;
   font-size: 14px;
 }
+.user-message .markdown,
+.activity-user .markdown {
+  white-space: normal;
+}
+.user-message .markdown > :last-child,
+.activity-user .markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown .katex {
+  font-size: 1.12em;
+  overflow-wrap: normal;
+}
+.markdown math {
+  font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'Noto Sans Math', math;
+}
+.math-display {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: safe center;
+  gap: 0.6em 2em;
+  max-width: 100%;
+  margin: 0.8em 0;
+  padding: 0.35em 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.math-display .katex {
+  flex: none;
+}
+.markdown .math-source {
+  white-space: pre-wrap;
+}
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -2700,6 +2733,10 @@ summary {
   .user-message,
   .markdown {
     font-size: 15px;
+  }
+  .user-message:has(.math-display),
+  .activity-user:has(.math-display) {
+    max-width: 100%;
   }
   .markdown table {
     font-size: 13px;

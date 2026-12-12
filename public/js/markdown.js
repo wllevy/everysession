@@ -1,4 +1,5 @@
 import { t } from './i18n/index.js';
+import { installMath } from './math.js';
 export const escapeHtml = (s) =>
   String(s ?? '').replace(
     /[&<>"']/g,
@@ -27,6 +28,7 @@ export function citations(text) {
 }
 export function createMarkdown(factory) {
   const md = factory({ html: false, linkify: true, breaks: true });
+  installMath(md);
   const original =
     md.renderer.rules.link_open ||
     ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
