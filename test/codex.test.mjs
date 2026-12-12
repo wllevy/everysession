@@ -124,6 +124,19 @@ test('unsupported history RPCs recover public turns, preserve pagination and do 
   }
 });
 
+test('a normal Codex snapshot reuses the metadata from its first thread read', async () => {
+  const client = new Fake();
+  const read = client.request.bind(client);
+  client.request = (method, params) =>
+    method === 'thread/turns/list'
+      ? { data: [{ id: 'one', status: 'completed', items: [] }] }
+      : read(method, params);
+  const snap = await wrap(client).snapshot('t');
+  assert.equal(snap.turns[0].id, 'one');
+  assert.equal(snap.thread.serviceTier, 'priority');
+  assert.equal(client.calls.filter(([method]) => method === 'thread/read').length, 1);
+});
+
 test('a new Codex thread has an empty live snapshot before the first send', async () => {
   const client = new Fake();
   const read = client.request.bind(client);

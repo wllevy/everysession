@@ -136,6 +136,7 @@ export default {
   requestTooLarge: '请求内容过大',
   respondUnsupported: '请在本机 Agent 中处理',
   responseTooLarge: '结果较大，请刷新会话查看',
+  sessionReadRetry: '暂时无法读取会话，将自动重试。原因是{reason}',
   sessionReadLost: '读取不到这个会话，请查看会话确认结果',
   settingUnknown: '未知设置',
   settingsTooLarge: '设置内容过长',

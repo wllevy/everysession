@@ -142,6 +142,7 @@ export default {
   requestTooLarge: 'Request body is too large.',
   respondUnsupported: 'Handle this in the local agent.',
   responseTooLarge: 'The result is large. Refresh the session to view it.',
+  sessionReadRetry: 'Unable to read the session. Will retry automatically. {reason}',
   sessionReadLost: 'Could not read the session. Check it to verify the result.',
   settingUnknown: 'Unknown setting.',
   settingsTooLarge: 'Settings are too large.',

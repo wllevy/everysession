@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Storage } from '../storage.mjs';
@@ -174,6 +174,103 @@ test('a complete index retains older approvals, pins and unread results beyond t
     assert.ok(index.has('1'));
     assert.equal(index.get('2').unread, true);
     assert.equal(index.has('3'), false);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('device batches are atomic, skip replays and accept same-time corrections without duplicating unread results', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'task-batch-')),
+    s = new Storage(dir);
+  const writes = () => s.db.prepare('SELECT total_changes() AS n').get().n;
+  try {
+    for (const id of ['one', 'two']) {
+      s.job({ id, device: 'd', backend: 'b', session: 's', method: 'send', args: {} });
+      s.update(id, 'uncertain');
+    }
+    s.saveSessions('d', 'b', [
+      { id: 's', title: 'session', status: { type: 'idle' }, updatedAt: 1 },
+    ]);
+    const entries = ['one', 'two'].map((id) => ({
+      id,
+      state: 'completed',
+      turnId: 't',
+      updated: 10,
+    }));
+    s.db.exec(
+      "CREATE TRIGGER fail_update BEFORE UPDATE ON jobs WHEN new.id='two' BEGIN SELECT RAISE(ABORT,'blocked'); END",
+    );
+    assert.throws(() => s.deviceTasks('d', entries), /blocked/);
+    assert.equal(s.findJob('one').device_state, null);
+    assert.equal(s.completion('d', 'b', 's'), null);
+    s.db.exec('DROP TRIGGER fail_update');
+    const first = s.deviceTasks('d', entries);
+    assert.equal(first.jobs.length, 2);
+    assert.equal(first.rows.length, 1);
+    assert.equal(first.rows[0].unread, true);
+    const seen = first.rows[0].finishedAt;
+    s.viewed('d', 'b', 's', seen);
+    const before = writes();
+    assert.deepEqual(s.deviceTasks('d', entries), { jobs: [], rows: [] });
+    assert.equal(s.deviceTask('x', { ...entries[0], updated: 11 }), false);
+    assert.equal(s.deviceTask('d', { ...entries[0], updated: 9, state: 'started' }), false);
+    assert.equal(writes(), before);
+    assert.equal(s.deviceTask('d', { ...entries[0], turnId: 'real' }), true);
+    assert.equal(s.completion('d', 'b', 's'), seen);
+    assert.equal(s.sessions()[0].unread, false);
+    const failure = {
+      ...entries[1],
+      state: 'failed',
+      error: 'failed',
+      code: 'turnLost',
+      params: { detail: 'a' },
+    };
+    assert.ok(s.deviceTask('d', failure));
+    assert.equal(s.deviceTask('d', failure), false);
+    assert.ok(s.deviceTask('d', { ...failure, params: { detail: 'b' } }));
+    assert.equal(s.findJob('two').device_error.params.detail, 'b');
+    assert.equal(s.deviceTask('d', { ...entries[1], state: 'failed' }), true);
+    assert.equal(s.findJob('two').device_error, null);
+    const receipts = entries.map(({ id }) => ({ id, result: { queued: true } }));
+    assert.equal(s.recoverReceipts('x', receipts).length, 0);
+    assert.equal(s.recoverReceipts('d', receipts).length, 2);
+    assert.equal(s.recoverReceipts('d', receipts).length, 0);
+    assert.equal(s.findJob('one').state, 'done');
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cache byte counts track replacement, removal and restart without writing on each hit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cache-count-'));
+  let s = new Storage(dir);
+  const key = JSON.stringify(['d', 'b', 'live', { session: 's' }]);
+  const check = () =>
+    assert.equal(
+      s.size(),
+      statSync(s.file).size +
+        readdirSync(s.cacheDir).reduce(
+          (size, name) => size + statSync(join(s.cacheDir, name)).size,
+          0,
+        ),
+    );
+  try {
+    s.put(key, { text: '会话'.repeat(100) });
+    check();
+    s.put(key, { text: 'updated' });
+    check();
+    s.close();
+    s = new Storage(dir);
+    check();
+    const writes = () => s.db.prepare('SELECT total_changes() AS n').get().n;
+    const before = writes();
+    assert.equal(s.get(key).text, 'updated');
+    assert.equal(writes(), before);
+    s.eraseSessionCache('d', 'b', 's');
+    check();
+    assert.equal(s.get(key), null);
   } finally {
     s.close();
     rmSync(dir, { recursive: true, force: true });

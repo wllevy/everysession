@@ -1,14 +1,6 @@
 import { appError, errorPayload } from './shared/errors.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  mkdirSync,
-  statSync,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-  unlinkSync,
-} from 'node:fs';
+import { mkdirSync, statSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { sessionState, isActive } from './public/js/session-state.js';
@@ -28,6 +20,21 @@ function decodeDeviceError(value) {
   } catch {
     return value;
   }
+}
+
+function decodeJob(r) {
+  return {
+    ...r,
+    device_error: decodeDeviceError(r.device_error),
+    args: JSON.parse(r.args),
+    result: JSON.parse(r.result || 'null'),
+  };
+}
+function jobResult(result) {
+  const value = JSON.stringify(result ?? null);
+  return Buffer.byteLength(value) > 100000
+    ? JSON.stringify(errorPayload(appError('responseTooLarge')))
+    : value;
 }
 
 export class Storage {
@@ -91,8 +98,13 @@ export class Storage {
         .all()
         .map((r) => r.value),
     );
-    for (const name of readdirSync(this.cacheDir))
+    // Cache files are immutable and owned by this process. Reconcile once at startup.
+    this.cacheBytes = 0;
+    this.cacheSizes = new Map();
+    for (const name of readdirSync(this.cacheDir)) {
       if (!keep.has(name)) unlinkSync(join(this.cacheDir, name));
+      else this.trackCache(name, statSync(join(this.cacheDir, name)).size);
+    }
     this.db.exec("UPDATE jobs SET state='uncertain' WHERE state='sending'");
     this.pruneJobs();
     this.reserve(0);
@@ -228,19 +240,38 @@ export class Storage {
       .prepare("INSERT OR REPLACE INTO prefs VALUES('indexEpoch',?)")
       .run(JSON.stringify(Date.now()));
   }
+  transaction(write) {
+    this.db.exec('BEGIN');
+    try {
+      write();
+      this.db.exec('COMMIT');
+    } catch (e) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
   size() {
-    return (
-      ['', '-journal', '-wal', '-shm'].reduce(
-        (n, s) => n + (existsSync(this.file + s) ? statSync(this.file + s).size : 0),
-        0,
-      ) + readdirSync(this.cacheDir).reduce((n, s) => n + statSync(join(this.cacheDir, s)).size, 0)
+    return ['', '-journal', '-wal', '-shm'].reduce(
+      (n, suffix) => n + (statSync(this.file + suffix, { throwIfNoEntry: false })?.size || 0),
+      this.cacheBytes,
     );
+  }
+  trackCache(name, bytes) {
+    this.cacheSizes.set(name, bytes);
+    this.cacheBytes += bytes;
+  }
+  unlinkCache(name) {
+    try {
+      unlinkSync(join(this.cacheDir, name));
+    } catch (e) {
+      if (e.code !== 'ENOENT') return;
+    }
+    this.cacheBytes -= this.cacheSizes.get(name) || 0;
+    this.cacheSizes.delete(name);
   }
   evict(row) {
     this.db.prepare('DELETE FROM cache WHERE key=?').run(row.key);
-    try {
-      unlinkSync(join(this.cacheDir, row.value));
-    } catch {}
+    this.unlinkCache(row.value);
   }
   reserve(bytes, ledgerBytes = bytes) {
     const ledgerTarget =
@@ -295,21 +326,20 @@ export class Storage {
     }
   }
   put(key, value) {
-    const text = JSON.stringify(value);
-    this.reserve(Buffer.byteLength(text), 2048);
+    const text = JSON.stringify(value),
+      bytes = Buffer.byteLength(text);
+    this.reserve(bytes, 2048);
     const name = randomUUID() + '.json';
-    writeFileSync(join(this.cacheDir, name), text, { mode: 0o600 });
     const old = this.db.prepare('SELECT value FROM cache WHERE key=?').get(key);
     try {
+      writeFileSync(join(this.cacheDir, name), text, { mode: 0o600 });
+      this.trackCache(name, bytes);
       this.db.prepare('INSERT OR REPLACE INTO cache VALUES(?,?,?)').run(key, name, Date.now());
     } catch (e) {
-      unlinkSync(join(this.cacheDir, name));
+      this.unlinkCache(name);
       throw e;
     }
-    if (old)
-      try {
-        unlinkSync(join(this.cacheDir, old.value));
-      } catch {}
+    if (old) this.unlinkCache(old.value);
   }
   eraseSessionCache(device, backend, session) {
     for (const row of this.db.prepare('SELECT key,value FROM cache').all()) {
@@ -329,9 +359,10 @@ export class Storage {
     }
   }
   get(key) {
-    const r = this.db.prepare('SELECT value FROM cache WHERE key=?').get(key);
+    const r = this.db.prepare('SELECT value,used FROM cache WHERE key=?').get(key);
     if (!r) return null;
-    this.db.prepare('UPDATE cache SET used=? WHERE key=?').run(Date.now(), key);
+    if (Date.now() - r.used >= 30000)
+      this.db.prepare('UPDATE cache SET used=? WHERE key=?').run(Date.now(), key);
     try {
       return JSON.parse(readFileSync(join(this.cacheDir, r.value), 'utf8'));
     } catch {
@@ -361,9 +392,7 @@ export class Storage {
       );
   }
   update(id, state, result) {
-    let value = JSON.stringify(result ?? null);
-    if (Buffer.byteLength(value) > 100000)
-      value = JSON.stringify(errorPayload(appError('responseTooLarge')));
+    const value = jobResult(result);
     this.reserve(Buffer.byteLength(value) + 1024);
     this.db
       .prepare('UPDATE jobs SET state=?,result=?,updated=?,synced=? WHERE id=?')
@@ -371,21 +400,14 @@ export class Storage {
   }
   findJob(id) {
     const r = this.db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
-    return r
-      ? {
-          ...r,
-          device_error: decodeDeviceError(r.device_error),
-          args: JSON.parse(r.args),
-          result: JSON.parse(r.result || 'null'),
-        }
-      : null;
+    return r ? decodeJob(r) : null;
   }
   // The append-only job row order also breaks ties within a millisecond.
   queued(device) {
     return this.db
-      .prepare("SELECT id FROM jobs WHERE device=? AND state='queued' ORDER BY rowid")
+      .prepare("SELECT * FROM jobs WHERE device=? AND state='queued' ORDER BY rowid")
       .all(device)
-      .map((r) => this.findJob(r.id));
+      .map(decodeJob);
   }
   jobs(filters = {}) {
     return this.jobPage(filters).rows;
@@ -413,12 +435,7 @@ export class Storage {
         : this.db.prepare(sql).all(...(active ? params : [...params, ...params, recent]));
     return {
       ...(reset && { reset: true }),
-      rows: records.map((r) => ({
-        ...r,
-        device_error: decodeDeviceError(r.device_error),
-        args: JSON.parse(r.args),
-        result: JSON.parse(r.result || 'null'),
-      })),
+      rows: records.map(decodeJob),
     };
   }
   pruneJobs(now = Date.now()) {
@@ -443,22 +460,92 @@ export class Storage {
     this.db.prepare('INSERT OR REPLACE INTO prefs VALUES(?,?)').run(key, text);
   }
   deviceTask(device, entry) {
-    const old = this.findJob(entry.id);
-    if (!old || old.device !== device || (old.device_updated || 0) > entry.updated) return false;
-    this.reserve(2048);
-    this.db
-      .prepare(
-        'UPDATE jobs SET device_state=?,turn_id=?,device_error=?,device_updated=?,synced=? WHERE id=?',
+    return this.deviceTasks(device, [entry]).jobs.length > 0;
+  }
+  // Reconnects replay the journal. Compare the whole receipt, including
+  // same-millisecond corrections, without decoding large request bodies.
+  deviceTasks(device, entries) {
+    const jobs = [],
+      rows = [],
+      latest = new Map(),
+      now = Date.now();
+    for (const e of entries) {
+      if (typeof e?.id !== 'string' || typeof e.state !== 'string') continue;
+      const updated = Number.isFinite(e.updated) ? e.updated : now;
+      if ((latest.get(e.id)?.updated ?? 0) <= updated) latest.set(e.id, { ...e, updated });
+    }
+    const lookup = this.db.prepare(
+      'SELECT device_state,turn_id,device_error,device_updated FROM jobs WHERE id=? AND device=?',
+    );
+    const changes = [];
+    let bytes = 2048;
+    for (const e of latest.values()) {
+      const old = lookup.get(e.id, device);
+      if (!old || old.device_updated > e.updated) continue;
+      const turn = e.turnId ? String(e.turnId) : null,
+        error = e.error ? JSON.stringify(errorPayload(e)) : null;
+      if (
+        old.device_updated === e.updated &&
+        old.device_state === e.state &&
+        old.turn_id === turn &&
+        old.device_error === error
       )
-      .run(
-        entry.state,
-        entry.turnId || null,
-        entry.error ? JSON.stringify(errorPayload(entry)) : null,
-        entry.updated || Date.now(),
-        Date.now(),
-        entry.id,
-      );
-    return true;
+        continue;
+      bytes += Buffer.byteLength(error || '') + Buffer.byteLength(turn || '') + 32;
+      changes.push({ e, turn, error, before: old.device_state });
+    }
+    if (!changes.length) return { jobs, rows };
+    this.reserve(bytes);
+    const update = this.db.prepare(
+      'UPDATE jobs SET device_state=?,turn_id=?,device_error=?,device_updated=?,synced=? WHERE id=? RETURNING *',
+    );
+    this.transaction(() => {
+      const finished = new Map();
+      for (const { e, turn, error, before } of changes) {
+        const job = update.get(e.state, turn, error, e.updated, now, e.id);
+        if (!job) continue;
+        jobs.push(decodeJob(job));
+        if (
+          job.method === 'send' &&
+          before !== e.state &&
+          ['completed', 'failed'].includes(e.state)
+        )
+          finished.set(JSON.stringify([job.backend, job.session]), job);
+      }
+      // Multiple inputs can finish in the same turn.
+      for (const job of finished.values())
+        rows.push(...this.turnFinished(device, job.backend, job.session, now));
+    });
+    return { jobs, rows };
+  }
+  // Only requests whose RPC outcome was lost need recovery from a replay.
+  recoverReceipts(device, entries) {
+    const pending = new Set(
+      this.db
+        .prepare("SELECT id FROM jobs WHERE device=? AND state='uncertain'")
+        .all(device)
+        .map((r) => r.id),
+    );
+    if (!pending.size) return [];
+    const changes = [];
+    let bytes = 1024;
+    for (const e of entries)
+      if (pending.delete(e.id)) {
+        const value = jobResult(e.result);
+        changes.push([e.id, value]);
+        bytes += Buffer.byteLength(value);
+      }
+    if (!changes.length) return [];
+    this.reserve(bytes);
+    const jobs = [],
+      now = Date.now();
+    const update = this.db.prepare(
+      "UPDATE jobs SET state='done',result=?,updated=?,synced=? WHERE id=? RETURNING *",
+    );
+    this.transaction(() => {
+      for (const [id, value] of changes) jobs.push(decodeJob(update.get(value, now, now, id)));
+    });
+    return jobs;
   }
   login(token, expires) {
     this.reserve(1024);
@@ -526,16 +613,29 @@ export class Storage {
         .map((r) => ({ ...r })),
     };
   }
+  canBatchSession(device, backend, row) {
+    if (isActive(sessionState(row))) return false;
+    const old = this.db
+      .prepare('SELECT state,archived FROM sessions WHERE device=? AND backend=? AND id=?')
+      .get(device, backend, row.id);
+    return old?.state === 'idle' && !!old.archived === !!row.archived;
+  }
   saveSessions(device, backend, incoming, complete = false, deleted = []) {
-    const previous = new Map(
-      this.db
-        .prepare('SELECT * FROM sessions WHERE device=? AND backend=?')
-        .all(device, backend)
-        .map((r) => [r.id, r]),
-    );
     const rows = [],
       removed = [],
-      now = Date.now();
+      now = Date.now(),
+      gone = new Set(deleted);
+    const previous = complete
+      ? new Map(
+          this.db
+            .prepare('SELECT * FROM sessions WHERE device=? AND backend=?')
+            .all(device, backend)
+            .map((r) => [r.id, r]),
+        )
+      : null;
+    const lookup = complete
+      ? null
+      : this.db.prepare('SELECT * FROM sessions WHERE device=? AND backend=? AND id=?');
     let wanted = incoming;
     if (complete && incoming.length > 1000) {
       const pins = new Set(
@@ -551,41 +651,44 @@ export class Storage {
           return old && (isActive(old.state) || old.finishedAt > old.viewedAt);
         });
     }
-    // Reserve before the transaction: eviction must not be rolled back with an index update.
-    this.reserve(Buffer.byteLength(JSON.stringify(wanted)) + 4096);
-    this.db.exec('BEGIN');
-    try {
+    const changes = [];
+    for (const r of wanted) {
+      if (gone.has(r.id)) continue;
+      const old = complete ? previous.get(r.id) : lookup.get(device, backend, r.id),
+        flags = JSON.stringify(r.status.activeFlags || []),
+        state = sessionState(r);
+      const changed =
+        !old ||
+        ['title', 'updatedAt', 'model', 'effort', 'attention', 'execution'].some(
+          (k) => (old[k] ?? null) !== (r[k] ?? null),
+        ) ||
+        old.preview !== (r.preview || '') ||
+        old.cwd !== (r.cwd || '') ||
+        (old.managed === null ? null : !!old.managed) !== (r.managed ?? null) ||
+        !!old.archived !== !!r.archived ||
+        old.status !== r.status.type ||
+        old.flags !== flags ||
+        !!old.derived !== !!r.status.derived ||
+        old.state !== state;
+      if (changed) changes.push({ r, old, flags, state });
+    }
+    if (complete) {
+      const ids = new Set(wanted.map((r) => r.id));
+      for (const id of previous.keys()) if (!ids.has(id)) gone.add(id);
+    }
+    if (!changes.length && !gone.size) return { rows, removed };
+    // Reserve only the changed data, before opening the transaction.
+    this.reserve(Buffer.byteLength(JSON.stringify(changes.map((c) => c.r))) + 4096);
+    this.transaction(() => {
       const insert = this.db.prepare(
-        'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state,execution,archived) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT OR REPLACE INTO sessions(device,backend,id,title,preview,cwd,status,flags,updatedAt,model,effort,managed,attention,viewedAt,finishedAt,syncedAt,derived,state,execution,archived) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *',
       );
       const restore = this.db.prepare(
         'DELETE FROM session_removals WHERE device=? AND backend=? AND id=?',
       );
-      for (const r of wanted) {
-        const old = previous.get(r.id),
-          flags = JSON.stringify(r.status.activeFlags || []),
-          state = sessionState(r);
-        const changed =
-          !old ||
-          [
-            'title',
-            'preview',
-            'cwd',
-            'updatedAt',
-            'model',
-            'effort',
-            'attention',
-            'execution',
-          ].some((k) => (old[k] ?? null) !== (r[k] ?? null)) ||
-          (old.managed === null ? null : !!old.managed) !== (r.managed ?? null) ||
-          !!old.archived !== !!r.archived ||
-          old.status !== r.status.type ||
-          old.flags !== flags ||
-          !!old.derived !== !!r.status.derived ||
-          old.state !== state;
-        if (!changed) continue;
+      for (const { r, old, flags, state } of changes) {
         if (!old) restore.run(device, backend, r.id);
-        insert.run(
+        const saved = insert.get(
           device,
           backend,
           r.id,
@@ -610,13 +713,9 @@ export class Storage {
           r.execution ?? null,
           Number(!!r.archived),
         );
-        rows.push(r.id);
+        rows.push(this.row(saved));
       }
-      const gone = new Set(deleted);
-      if (complete) {
-        const ids = new Set(wanted.map((r) => r.id));
-        for (const id of previous.keys()) if (!ids.has(id)) gone.add(id);
-      }
+      if (!gone.size) return;
       const tombstone = this.db.prepare('INSERT OR REPLACE INTO session_removals VALUES(?,?,?,?)');
       const remove = this.db.prepare('DELETE FROM sessions WHERE device=? AND backend=? AND id=?');
       for (const id of gone) {
@@ -627,13 +726,8 @@ export class Storage {
       this.db
         .prepare('DELETE FROM session_removals WHERE removedAt<?')
         .run(now - REMOVAL_RETENTION);
-      this.db.exec('COMMIT');
-    } catch (e) {
-      this.db.exec('ROLLBACK');
-      throw e;
-    }
-    const changed = new Set(rows);
-    return { rows: this.sessions(device, backend).filter((r) => changed.has(r.id)), removed };
+    });
+    return { rows, removed };
   }
   // Marks finished turns as seen. Returns the rows whose unread state changed.
   completion(device, backend, id) {

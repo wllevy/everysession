@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { createChanges } from './shared/throttle.mjs';
 import { loadBackend } from './backends/load.mjs';
+import { SendQueue } from './connector/send-queue.mjs';
 import { Journal } from './connector/journal.mjs';
 import { pruneTrash } from './connector/session-controls.mjs';
 import { IndexMonitor } from './connector/monitor.mjs';
@@ -49,21 +50,10 @@ export async function startConnector(
     connected: () => ws?.readyState === 1,
   });
 
-  // Mutations and the send queue run one at a time per backend.
-  const locks = new Map();
-  function serial(backend, fn) {
-    const prior = locks.get(backend) || Promise.resolve();
-    const next = prior.catch(() => {}).then(fn);
-    locks.set(backend, next);
-    void next
-      .finally(() => {
-        if (locks.get(backend) === next) locks.delete(backend);
-      })
-      .catch(() => {});
-    return next;
-  }
+  const queues = new Map(
+    [...backends].map(([id, backend]) => [id, new SendQueue(backend, journal, change, monitor)]),
+  );
 
-  // Hub request methods. Reads answer directly; mutations are journaled first.
   const methods = {
     index: (b) => b.index(),
     live: (b, a) => b.live(a.session),
@@ -87,8 +77,8 @@ export async function startConnector(
       return { queued: true, id };
     },
     cancel: (b, a) => journal.cancel(b.id, a.id),
-    stop: (b, a) => {
-      journal.cancelQueued(b.id, a.session);
+    stop: (b, a, id) => {
+      journal.cancelQueued(b.id, a.session, id);
       return b.interruptRunning(a.session);
     },
     settings: (b, a) =>
@@ -196,18 +186,21 @@ export async function startConnector(
       return transmit({
         type: 'result',
         id: m.id,
-        ...(prior.error
+        ...(prior.error && prior.state !== 'queued'
           ? errorPayload(prior.error)
           : prior.state === 'uncertain' || prior.state === 'sending'
             ? { ...errorPayload(appError('submissionUncertain')) }
             : { result: prior.result }),
       });
     const r = journal.add(m);
+    const session =
+      m.method === 'cancel'
+        ? journal.find(m.args.id)?.args.session
+        : m.args.session || m.args.sourceId;
+    const queue = queues.get(m.backend);
     try {
-      r.result =
-        m.method === 'send'
-          ? await execute(backend, m.method, m.args, m.id)
-          : await serial(m.backend, () => execute(backend, m.method, m.args, m.id));
+      const run = () => execute(backend, m.method, m.args, m.id);
+      r.result = m.method === 'send' ? await run() : await queue.mutate(session, run);
       if (m.method !== 'send') r.state = 'done';
       journal.save();
       transmit({ type: 'result', id: m.id, result: r.result });
@@ -217,101 +210,8 @@ export async function startConnector(
       journal.save();
       transmit({ type: 'result', id: m.id, ...errorPayload(e) });
     }
-    change(m.backend, { session: m.args.session });
-    void tick();
-  }
-
-  // A started turn that cannot be followed for a while (session gone, or the
-  // turn no longer in it while nothing runs) is left for the user to check.
-  function lost(backend, r, message) {
-    if (Date.now() - (r.updated || r.created) < 10 * 60000) return;
-    r.state = 'uncertain';
-    r.error = errorPayload(message);
-    journal.save();
-    change(backend, { session: r.args.session });
-  }
-  // Submits queued requests in order once their session can take them, and
-  // records when started turns finish.
-  const busy = new Set();
-  async function tick() {
-    for (const [id, backend] of backends) {
-      if (busy.has(id)) continue;
-      busy.add(id);
-      try {
-        await serial(id, async () => {
-          for (const r of journal.sends(id)) {
-            let snap;
-            try {
-              snap = await backend.snapshot(r.args.session);
-            } catch {
-              if (r.state === 'started') lost(id, r, appError('sessionReadLost'));
-              continue;
-            }
-            if (r.state === 'started') {
-              // A send folded into a running turn finishes with that turn.
-              const turn = snap.turns.find(
-                (t) => t.id === r.turnId || t.items?.some((i) => i.id === r.turnId),
-              );
-              if (
-                turn &&
-                (['failed', 'interrupted'].includes(turn.status) ||
-                  (turn.status === 'completed' && turn.items?.length))
-              ) {
-                r.state = turn.status;
-                if (turn.error?.message) r.error = errorPayload(turn.error);
-                journal.save();
-                change(id, { session: r.args.session, status: r.state, turn: r.turnId });
-              } else if (!turn && snap.thread.status.type !== 'active')
-                lost(id, r, appError('turnLost'));
-              continue;
-            }
-            if (journal.blocked(r)) continue;
-            const running =
-              backend.decorate(snap.thread).status.type === 'active' ||
-              snap.turns[0]?.status === 'inProgress';
-            // Native input joins the running turn; other backends wait for the next turn.
-            if (
-              running &&
-              (r.args.execution !== undefined || !backend.canSendWhileRunning(r.args.session))
-            )
-              continue;
-            r.state = 'sending';
-            journal.save();
-            try {
-              const turn = await backend.send(
-                r.args.session,
-                r.args.text,
-                r.id,
-                // Adapters read each file's type; callers other than the web UI may omit it.
-                (r.args.files || []).map((f) => ({
-                  ...f,
-                  mime: typeof f.mime === 'string' ? f.mime : 'application/octet-stream',
-                })),
-                r.args.execution,
-                running,
-              );
-              if (r.args.execution !== undefined) void monitor.push(backend, r.args.session);
-              r.turnId = turn.id;
-              r.state = 'started';
-            } catch (e) {
-              r.state =
-                e.outcome === 'retryable'
-                  ? 'queued'
-                  : e.outcome === 'rejected'
-                    ? 'error'
-                    : 'uncertain';
-              r.error = errorPayload(e);
-            }
-            journal.save();
-            change(id, { session: r.args.session });
-          }
-        });
-      } catch (e) {
-        console.error('EverySession connector:', id, e.message);
-      } finally {
-        busy.delete(id);
-      }
-    }
+    change(m.backend, { session });
+    if (session) queue.tick(session);
   }
 
   function connect() {
@@ -376,7 +276,9 @@ export async function startConnector(
     });
   }
   connect();
-  const timer = setInterval(() => void tick(), 3000);
+  const timer = setInterval(() => {
+    for (const queue of queues.values()) queue.tick();
+  }, 3000);
   const cleanTrash = () =>
     configuredTrash &&
     pruneTrash(config.dataDir, Date.now(), trashDays).catch((e) =>
@@ -390,6 +292,7 @@ export async function startConnector(
     closing = true;
     clearInterval(timer);
     clearInterval(trashTimer);
+    for (const queue of queues.values()) queue.close();
     change.close();
     monitor.close();
     bridge.close();

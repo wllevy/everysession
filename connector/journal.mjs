@@ -19,9 +19,11 @@ export class Journal {
     for (const r of this.records) {
       // Interrupted while submitting: the outcome is unknown and must be checked.
       if (r.state === 'sending') r.state = 'uncertain';
+      delete r.dirty;
       if (r.method === 'writeFile') r.args = fileRecord(r.args);
     }
     this.timer = null;
+    this.dirty = new Set();
   }
   find(id) {
     return this.records.find((r) => r.id === id);
@@ -39,10 +41,13 @@ export class Journal {
     this.save();
     return record;
   }
-  sends(backend) {
+  sends(backend, session) {
     return this.records.filter(
       (r) =>
-        r.backend === backend && r.method === 'send' && ['queued', 'started'].includes(r.state),
+        r.backend === backend &&
+        (session === undefined || r.args.session === session) &&
+        r.method === 'send' &&
+        ['queued', 'started'].includes(r.state),
     );
   }
   // An earlier submission to the same session has not been accepted yet. An
@@ -76,13 +81,19 @@ export class Journal {
     if (r.state === 'sending') throw appError('submissionInProgress');
     if (r.state === 'started') throw appError('taskAlreadyStarted');
     r.state = 'cancelled';
+    delete r.error;
     this.save();
     return { ok: true };
   }
-  cancelQueued(backend, session) {
-    for (const r of this.records)
-      if (r.backend === backend && r.args.session === session && r.state === 'queued')
+  cancelQueued(backend, session, stopId) {
+    for (const r of this.records) {
+      // A send received after this stop belongs to the next turn.
+      if (r.id === stopId) break;
+      if (r.backend === backend && r.args.session === session && r.state === 'queued') {
         r.state = 'cancelled';
+        delete r.error;
+      }
+    }
     this.save();
   }
   entries(records = this.records) {
@@ -103,19 +114,24 @@ export class Journal {
       if (r.signature !== signature) {
         r.signature = signature;
         r.updated = Date.now();
-        r.dirty = true;
+        this.dirty.add(r);
       }
     }
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      const changed = this.records.filter((r) => r.dirty);
-      for (const r of changed) r.dirty = false;
-      this.transmit({ type: 'tasks', entries: this.entries(changed) });
-    }, 30);
+    // Keep this batch independent of log retention. A long burst must
+    // neither postpone all notifications nor drop an older task's last update.
+    if (!this.timer && this.dirty.size)
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        const entries = this.entries([...this.dirty]);
+        this.dirty.clear();
+        this.transmit({ type: 'tasks', entries });
+      }, 30);
     // Keep every unfinished record and the latest 300 finished ones.
     const terminal = this.records.filter((r) => TERMINAL.includes(r.state));
-    const retain = new Set(terminal.slice(-300).map((r) => r.id));
-    this.records = this.records.filter((r) => !terminal.includes(r) || retain.has(r.id));
+    if (terminal.length > 300) {
+      const expired = new Set(terminal.slice(0, -300));
+      this.records = this.records.filter((r) => !expired.has(r));
+    }
     writeFileSync(this.file + '.tmp', JSON.stringify(this.records), { mode: 0o600 });
     renameSync(this.file + '.tmp', this.file);
   }

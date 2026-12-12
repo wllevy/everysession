@@ -35,7 +35,9 @@ export function createHub(config, deps = {}) {
   const auth = createAuth(config, store),
     browsers = new Set();
   const emit = (type, data) => {
-    for (const res of browsers) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (!browsers.size) return;
+    const message = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of browsers) res.write(message);
   };
   let devices, sessions;
   const settings = hubSettings(store, () => devices, emit);
@@ -387,7 +389,7 @@ export function createHub(config, deps = {}) {
     onChange: (d, m) => {
       if (!devices.peers.get(d)?.info.push?.includes('index')) sessions.schedule(d, m.backend);
     },
-    onIndex: (d, b, rows, removed) => sessions.push(d, b, rows, removed),
+    onIndex: (...args) => sessions.push(...args),
     onBridge: bridge,
   });
   sessions = createSessions({ store, devices, emit, browsers });

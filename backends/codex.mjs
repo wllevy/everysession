@@ -102,7 +102,7 @@ export class CodexBackend extends Backend {
   async snapshot(id, options) {
     const snap = await this.client.snapshot(id, options);
     if (!this.nativeInput) return snap;
-    const { thread } = await this.read('thread/read', { threadId: id });
+    const { thread } = snap;
     const desktopSettings = snap.desktopState?.latestThreadSettings;
     const hasDesktopTier = own(desktopSettings, 'serviceTier');
     const persisted = hasDesktopTier

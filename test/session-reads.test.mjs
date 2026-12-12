@@ -294,3 +294,73 @@ test('Hub refresh preserves pushes and a deleted live read cannot repopulate the
     sessions.close();
   }
 });
+
+test('monitor pushes combine only idle rows and never delay interactive changes', async () => {
+  const writes = [];
+  const sessions = createSessions({
+    store: {
+      canBatchSession: (_d, _b, row) => row.state === 'idle',
+      saveSessions: (_d, _b, rows, _complete, removed) => {
+        writes.push({ rows, removed });
+        return { rows: [], removed: [] };
+      },
+      eraseSessionCache() {},
+    },
+    devices: { peers: new Map() },
+    emit() {},
+  });
+  try {
+    const push = (id, state = 'idle', version = 1) =>
+      sessions.push('d', 'b', [{ id, state, version }], [], true);
+    for (let i = 0; i < 20; i++) push(String(i));
+    push('0', 'idle', 2);
+    assert.equal(writes.length, 0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].rows.length, 20);
+    assert.equal(writes[0].rows[0].version, 2);
+    push('a');
+    push('a', 'approval');
+    assert.equal(writes.at(-1).rows[0].state, 'approval');
+    push('b');
+    sessions.push('d', 'b', [], ['b'], true);
+    assert.deepEqual(writes.at(-1).removed, ['b']);
+    push('c');
+  } finally {
+    sessions.close();
+  }
+  assert.equal(writes.at(-1).rows[0].id, 'c');
+});
+
+test('fast reads skip disk fallback and a shared offline result loads the cache once', async () => {
+  let reads = 0,
+    offline = false;
+  const sessions = createSessions({
+    store: {
+      get() {
+        reads++;
+        return { data: { turns: [] } };
+      },
+      put() {},
+    },
+    devices: {
+      peers: new Map(),
+      async rpc() {
+        if (offline) throw Error('offline');
+        return { turns: [] };
+      },
+    },
+    emit() {},
+  });
+  try {
+    const read = () => sessions.read('d', 'b', 'history', { session: 's' });
+    assert.equal((await read()).cached, false);
+    assert.equal(reads, 0);
+    offline = true;
+    const results = await Promise.all([read(), read()]);
+    assert.ok(results.every((r) => r.cached));
+    assert.equal(reads, 1);
+  } finally {
+    sessions.close();
+  }
+});

@@ -148,33 +148,17 @@ export function createDevices({
               task(j.id);
             }
           } else if (m.type === 'tasks') {
-            for (const e of m.entries || []) {
-              const before = store.findJob(e.id)?.device_state;
-              if (!store.deviceTask(id, e)) continue;
-              task(e.id);
-              // A turn sent from here finished, even if the index never saw it run.
-              const j = store.findJob(e.id);
-              if (
-                j.method === 'send' &&
-                before !== e.state &&
-                ['completed', 'failed'].includes(e.state)
-              ) {
-                const rows = store.turnFinished(id, j.backend, j.session);
-                if (rows.length) emit('index', { rows, removed: [] });
-              }
-            }
+            const { jobs, rows } = store.deviceTasks(id, m.entries || []);
+            for (const job of jobs) emit('task', taskRow(job));
+            if (rows.length) emit('index', { rows, removed: [] });
           } else if (m.type === 'receipts') {
-            for (const e of m.entries || []) {
-              const j = store.findJob(e.id);
-              if (j?.device === id && j.state === 'uncertain') {
-                applySessionResult(j, e.result);
-                store.update(j.id, 'done', e.result);
-                task(j.id);
-              }
+            for (const job of store.recoverReceipts(id, m.entries || [])) {
+              applySessionResult(job, job.result);
+              emit('task', taskRow(job));
             }
           } else if (m.type === 'index' && peer.info.push?.includes('index')) {
             if (peer.info.backends.some((b) => b.id === m.backend) && Array.isArray(m.rows))
-              onIndex(id, m.backend, m.rows, Array.isArray(m.removed) ? m.removed : []);
+              onIndex(id, m.backend, m.rows, Array.isArray(m.removed) ? m.removed : [], true);
           } else if (m.type === 'bridge' && onBridge) {
             // A hub API call made by a program on that device (agent-bridge).
             void onBridge(id, m).then((r) =>
