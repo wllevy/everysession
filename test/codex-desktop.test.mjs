@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -249,7 +249,7 @@ test('desktop writes are never replayed after disconnect or timeout; only yolo i
     await f.close();
   }
 });
-test('a Desktop origin stays read-only when the Windows shared daemon cannot discover its owner', async () => {
+test('unloaded desktop sessions stay read-only without writer lock support', async () => {
   const client = new CodexDesktopClient({ transport: 'daemon' });
   const thread = { id: 'desktop', originator: 'Codex Desktop', status: { type: 'notLoaded' } };
   client.desktop.owner = async () => undefined;
@@ -268,5 +268,53 @@ test('a Desktop origin stays read-only when the Windows shared daemon cannot dis
     await assert.rejects(client.interrupt(thread.id, 'turn'), { code: 'codexDesktopReadOnly' });
   } finally {
     await client.close();
+  }
+});
+
+test('Windows daemon resumes a released desktop session on write and respects a competing writer', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'everysession-writer-'));
+  const dir = join(home, 'thread-writer-locks');
+  const client = new CodexDesktopClient(
+    { transport: 'daemon', env: { CODEX_HOME: home } },
+    { platform: 'win32' },
+  );
+  const id = randomUUID();
+  const thread = { id, originator: 'Codex Desktop', status: { type: 'notLoaded' } };
+  client.desktop.owner = async () => undefined;
+  client.rpc.connect = async () => {};
+  const calls = [];
+  let busy = true;
+  client.rpc.request = async (method, params) => {
+    calls.push(method);
+    assert.equal(params.threadId, id);
+    if (method === 'thread/read') return { thread };
+    if (method === 'thread/resume') {
+      if (busy) throw Error('thread ' + id + ' already has an active writer');
+      thread.status = { type: 'idle' };
+      return { thread };
+    }
+    if (method === 'turn/start') return { turn: { id: 'continued' } };
+    assert.fail(method);
+  };
+  try {
+    assert.equal((await client.desktopThread(thread)).readOnly, true);
+    await mkdir(dir);
+    await writeFile(join(dir, '.coordination.lock'), '');
+    assert.ok(!(await client.desktopThread(thread)).readOnly);
+    await writeFile(join(dir, id + '.lock'), '');
+    assert.ok(!(await client.desktopThread(thread)).readOnly);
+    assert.deepEqual(calls, []);
+    await assert.rejects(client.send(id, 'one', 'first'), {
+      code: 'codexDesktopReadOnly',
+      outcome: 'rejected',
+    });
+    assert.ok(!calls.includes('turn/start'));
+    busy = false;
+    assert.equal((await client.send(id, 'two', 'second')).id, 'continued');
+    assert.equal(calls.filter((m) => m === 'turn/start').length, 1);
+    assert.ok(!(await client.desktopThread(thread)).readOnly);
+  } finally {
+    await client.close();
+    await rm(home, { recursive: true, force: true });
   }
 });

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { appError } from '../shared/errors.mjs';
@@ -73,10 +73,32 @@ function runtimeThread(thread, state, turns = desktopTurns(state)) {
 
 const fromDesktop = (thread) => /^codex[ _-]desktop$/i.test(thread.originator || '');
 
+// Windows enforces the writer's byte-range lock even on an empty file. A
+// leftover file after an app exit is readable. Never create or remove a lock.
+function writerFree(directory, id) {
+  if (!directory || !/^[\da-f-]{36}$/i.test(id)) return false;
+  if (!existsSync(join(directory, '.coordination.lock'))) return false;
+  let fd;
+  try {
+    fd = openSync(join(directory, id + '.lock'), 'r');
+    readSync(fd, Buffer.alloc(1), 0, 1, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'ENOENT';
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export class CodexDesktopClient extends CodexClient {
   constructor(entry, options = {}) {
     super({ ...entry, command: windowsCodexCommand(entry) }, options);
     this.desktop = new CodexDesktopIpc(entry.desktopPipe, options.ipc);
+    if (this.shared && this.rpc.platform === 'win32' && !entry.socketPath)
+      this.writerLocks = join(
+        this.env.CODEX_HOME || join(homedir(), '.codex'),
+        'thread-writer-locks',
+      );
     this.states = new Map();
     this.following = new Map();
     this.desktop.on('disconnected', () => this.states.clear());
@@ -98,14 +120,23 @@ export class CodexDesktopClient extends CodexClient {
       return undefined;
     }
   }
+  desktopReadOnly(thread) {
+    if (!this.shared || !fromDesktop(thread)) return false;
+    // A loaded thread already belongs to this daemon, including its own lock.
+    if (['idle', 'active'].includes(thread.status?.type)) return false;
+    return (
+      !['notLoaded', 'unloaded'].includes(thread.status?.type) ||
+      !writerFree(this.writerLocks, thread.id)
+    );
+  }
   savedThread(thread) {
-    return this.shared && fromDesktop(thread) ? { ...thread, readOnly: true } : thread;
+    return this.desktopReadOnly(thread) ? { ...thread, readOnly: true } : thread;
   }
   async ownerForWrite(id) {
     const owner = await this.desktopOwner(id);
     if (!owner && this.shared) {
       const { thread } = await this.request('thread/read', { threadId: id });
-      if (fromDesktop(thread)) throw outcome(appError('codexDesktopReadOnly'), 'rejected');
+      if (this.desktopReadOnly(thread)) throw outcome(appError('codexDesktopReadOnly'), 'rejected');
     }
     return owner;
   }
@@ -182,7 +213,15 @@ export class CodexDesktopClient extends CodexClient {
     );
   }
   async prepare(id, preservePolicy = false) {
-    if (!(await this.ownerForWrite(id))) await super.prepare(id, preservePolicy);
+    if (await this.ownerForWrite(id)) return;
+    try {
+      await super.prepare(id, preservePolicy);
+    } catch (error) {
+      // The desktop can acquire the lock after our read. Codex arbitrates resume.
+      if (this.shared && /already has an active writer/i.test(error.message))
+        throw outcome(appError('codexDesktopReadOnly'), 'rejected');
+      throw error;
+    }
   }
   async send(id, text, inputId, files = [], execution = this.yolo || null) {
     let owner;

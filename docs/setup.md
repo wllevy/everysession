@@ -55,7 +55,7 @@ codex app-server daemon version
 
 The Windows connector uses Codex's own `app-server proxy` to reach the AF_UNIX control socket. Set `command` to an absolute `codex.exe` path or set `EVERYSESSION_CODEX_EXECUTABLE` if an older launcher appears first on PATH. Start custom socket endpoints separately.
 
-The connector detects desktop IPC as an optional capability and displays its availability in Devices. Sessions created in the desktop app are read-only when it provides no compatible IPC. When the pipe is available, the connector can follow the desktop owner for live state, input, stopping, settings, and native questions.
+The connector reports desktop IPC availability in Devices. With IPC it can follow the desktop owner for live state, input, stopping, settings, and native questions. Without IPC, the default Windows daemon can resume desktop sessions once the app releases their writer locks. Browsing alone does not resume a session. The desktop may retain a lock after a turn ends. Unloaded desktop sessions stay read-only while locked, when lock support cannot be confirmed, or with a custom socket.
 
 ## Run the connector at logon on Windows
 
