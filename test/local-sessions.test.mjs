@@ -67,6 +67,41 @@ test('Codex index, pushes and live reads keep the last real turn after settings 
   assert.equal(after.status.type, 'notLoaded');
 });
 
+test('Codex selects the current rollout when several files share a thread ID', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-multiple-'));
+  const id = '00000000-0000-4000-8000-000000000001';
+  const suffix = '00000000-0000-4000-8000-000000000002';
+  const first = join(root, 'rollout-date-' + id + '.jsonl');
+  const second = join(root, 'rollout-date-' + id + '_' + suffix + '.jsonl');
+  assert.equal(sessionId(second), id);
+  const now = Math.floor(Date.now() / 1000);
+  for (const [path, at] of [
+    [first, now - 900],
+    [second, now - 60],
+  ]) {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        timestamp: new Date(at * 1000),
+        type: 'event_msg',
+        payload: { type: 'task_complete' },
+      }) + '\n',
+    );
+    utimesSync(path, now, now);
+  }
+  const monitor = new LocalSessions({ root, onChange() {} });
+  t.after(() => {
+    monitor.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const thread = { id, recencyAt: now - 1000, updatedAt: now };
+  // Both files have identical size and mtime, but different activity.
+  assert.equal(monitor.decorate({ ...thread, path: first }).updatedAt, now - 900);
+  assert.equal(monitor.decorate({ ...thread, path: second }).updatedAt, now - 60);
+  monitor.remember(first);
+  assert.equal(monitor.decorate({ ...thread, path: second }).updatedAt, now - 60);
+});
+
 test('Codex settings cannot revive an old unfinished turn, even on a freshly touched rollout', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'codex-stale-'));
   const id = '00000000-0000-4000-8000-000000000002';

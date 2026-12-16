@@ -1,5 +1,5 @@
 import { watch, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, join, resolve, sep, toNamespacedPath } from 'node:path';
 
 export function sessionId(path, kind = 'codex') {
   const name = basename(String(path).replaceAll('\\', '/'));
@@ -8,7 +8,7 @@ export function sessionId(path, kind = 'codex') {
       ? /^([\da-f-]{36})\.jsonl$/i
       : kind === 'antigravity'
         ? /^([\da-f-]{36})\.db(?:-wal)?$/i
-        : /-([\da-f-]{36})\.jsonl$/i;
+        : /-([\da-f-]{36})(?:_[\da-f-]{36})?\.jsonl$/i;
   return pattern.exec(name)?.[1];
 }
 // A settings refresh can append records days after the last turn. Walk back
@@ -181,8 +181,14 @@ export class LocalSessions {
   remember(path, notify = false) {
     const id = sessionId(path, this.kind);
     if (!id) return;
-    this.files.set(id, path);
+    this.selectFile(id, toNamespacedPath(path));
     if (notify) this.changed(id);
+  }
+  selectFile(id, path) {
+    if (this.files.get(id) === path) return;
+    this.files.set(id, path);
+    this.tails.delete(id);
+    this.contexts.delete(id);
   }
   async poll() {
     if (this.closed || this.polling || !this.onFallback) return;
@@ -215,6 +221,12 @@ export class LocalSessions {
   // prompts, while a real turn can finish hours later or run in another process.
   decorate(thread) {
     if (this.kind !== 'codex') return thread;
+    // When several rollouts share a thread ID, follow the app-server's choice
+    // within the monitored directory, regardless of scan or notification order.
+    if (thread.path && sessionId(thread.path) === thread.id) {
+      const path = toNamespacedPath(resolve(thread.path));
+      if (path.startsWith(toNamespacedPath(this.root) + sep)) this.selectFile(thread.id, path);
+    }
     const tail = this.tail(thread.id);
     const activity = Math.floor((tail?.marker?.activityAt || 0) / 1000);
     return {
