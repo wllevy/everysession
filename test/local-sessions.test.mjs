@@ -1,19 +1,99 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  LocalSessions,
   rolloutMarker,
   rolloutStatus,
   rolloutContext,
   coalesceFiles,
   sessionId,
 } from '../local-sessions.mjs';
+import { CodexBackend } from '../backends/codex.mjs';
 import { trailingThrottle } from '../public/js/rate-limit.js';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const line = (type) =>
   JSON.stringify({ type: 'event_msg', payload: { type, turn_id: 'turn' } }) + '\n';
+
+test('Codex index, pushes and live reads keep the last real turn after settings are reapplied', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-time-'));
+  const id = '00000000-0000-4000-8000-000000000001';
+  const file = join(root, 'rollout-test-' + id + '.jsonl');
+  const event = (type, at, extra) =>
+    JSON.stringify({
+      timestamp: new Date(at * 1000),
+      type: 'event_msg',
+      payload: { type, ...extra },
+    }) + '\n';
+  const settings = Math.floor(Date.now() / 1000);
+  const end = settings - 3 * 86400;
+  const start = end - 12 * 3600;
+  const thread = { id, status: { type: 'notLoaded' }, updatedAt: settings, recencyAt: start };
+  const b = new CodexBackend(
+    { id: 'codex' },
+    {
+      list: async () => [thread],
+      snapshot: async () => ({ thread: { ...thread }, turns: [] }),
+    },
+  );
+  t.after(() => {
+    b.monitor?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  writeFileSync(
+    file,
+    event('task_started', start) +
+      event('task_complete', end, { last_agent_message: 'x'.repeat(80000) }),
+  );
+  appendFileSync(file, event('thread_settings_applied', settings));
+  b.monitor = new LocalSessions({ root, onChange() {} });
+  assert.equal((await b.index()).rows[0].updatedAt, end);
+  assert.equal((await b.liveSnapshot(id)).thread.updatedAt, end);
+  appendFileSync(file, event('thread_settings_applied', settings + 1));
+  assert.equal((await b.row(id)).updatedAt, end);
+  // A connector restart much later must produce the same index.
+  b.monitor.close();
+  utimesSync(file, end + 7200, end + 7200);
+  b.monitor = new LocalSessions({ root, onChange() {} });
+  assert.equal((await b.row(id)).updatedAt, end);
+  // Activity from another process can arrive ahead of the app-server's index.
+  appendFileSync(file, event('task_started', settings));
+  assert.equal((await b.row(id)).status.derived, true);
+  appendFileSync(file, event('turn_aborted', settings + 3));
+  const after = await b.row(id);
+  assert.equal(after.updatedAt, settings + 3);
+  assert.equal(after.status.type, 'notLoaded');
+});
+
+test('Codex settings cannot revive an old unfinished turn, even on a freshly touched rollout', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-stale-'));
+  const id = '00000000-0000-4000-8000-000000000002';
+  const file = join(root, 'rollout-test-' + id + '.jsonl');
+  const now = Math.floor(Date.now() / 1000);
+  const old = now - 3600;
+  writeFileSync(
+    file,
+    JSON.stringify({
+      timestamp: new Date(old * 1000),
+      type: 'event_msg',
+      payload: { type: 'task_started' },
+    }) +
+      '\n' +
+      line('thread_settings_applied'),
+  );
+  const monitor = new LocalSessions({ root, onChange() {} });
+  t.after(() => {
+    monitor.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const stale = monitor.decorate({ id, updatedAt: now, status: { type: 'notLoaded' } });
+  assert.equal(stale.status.type, 'notLoaded');
+  assert.equal(stale.updatedAt, old);
+  assert.equal(monitor.decorate({ id: 'missing', recencyAt: old, updatedAt: now }).updatedAt, old);
+  assert.equal(monitor.decorate({ id: 'missing', updatedAt: old }).updatedAt, old);
+});
 test('rollout tails distinguish start, completion, abort, stale files and authoritative daemon activity', () => {
   const status = { type: 'notLoaded' },
     now = Date.now();

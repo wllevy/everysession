@@ -862,15 +862,12 @@ test('a session is dated by its last message, not by bookkeeping the CLI appends
     const cli = new ClaudeCli({ id: 'claude', configDir: w.config }, w.data);
     const listed = (await cli.list()).find((t) => t.id === id);
     assert.equal(listed.updatedAt, lastMessage);
-    // The file monitor keeps that time for Claude; a Codex rollout's write is activity.
-    for (const [kind, expected] of [
-      ['claude', lastMessage],
-      ['codex', Math.floor(later.getTime() / 1000)],
-    ]) {
+    // A file timestamp alone is never evidence of a new turn.
+    for (const kind of ['claude', 'codex', 'antigravity']) {
       const monitor = new LocalSessions({ root: join(w.config, 'projects'), kind });
       try {
         monitor.tail = () => ({ mtime: later.getTime(), size: 1, marker: null });
-        assert.equal(monitor.decorate({ ...listed }).updatedAt, expected);
+        assert.equal(monitor.decorate({ ...listed }).updatedAt, lastMessage);
       } finally {
         monitor.close();
       }

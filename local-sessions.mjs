@@ -11,22 +11,56 @@ export function sessionId(path, kind = 'codex') {
         : /-([\da-f-]{36})\.jsonl$/i;
   return pattern.exec(name)?.[1];
 }
+// A settings refresh can append records days after the last turn. Walk back
+// to the latest activity and turn boundary, ignoring bookkeeping records.
 export function rolloutMarker(text, previous = null) {
-  let marker = previous;
-  for (const line of text.split('\n')) {
+  let activityAt;
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]) continue;
     try {
-      const e = JSON.parse(line),
+      const e = JSON.parse(lines[i]),
         p = e.payload;
+      const boundary =
+        e.type === 'event_msg' &&
+        ['task_started', 'task_complete', 'turn_aborted'].includes(p?.type);
       if (
-        e.type !== 'event_msg' ||
-        !['task_started', 'task_complete', 'turn_aborted'].includes(p?.type)
+        !activityAt &&
+        (boundary ||
+          e.type === 'response_item' ||
+          (e.type === 'event_msg' &&
+            ['user_message', 'agent_message', 'item_completed'].includes(p?.type)))
       )
-        continue;
-      marker = { running: p.type === 'task_started', turnId: p.turn_id || p.turnId, type: p.type };
+        activityAt = Date.parse(e.timestamp) || undefined;
+      if (boundary)
+        return {
+          running: p.type === 'task_started',
+          turnId: p.turn_id || p.turnId,
+          type: p.type,
+          activityAt,
+        };
     } catch {}
   }
-  return marker;
+  return activityAt ? { ...previous, activityAt } : previous;
 }
+
+function readRolloutMarker(path, size, previous) {
+  const fd = openSync(path, 'r');
+  try {
+    // task_complete may include the entire answer. Expand once if the normal
+    // tail starts inside a large record or contains only settings updates.
+    for (const limit of [64 * 1024, 512 * 1024]) {
+      const data = Buffer.alloc(Math.min(size, limit));
+      const bytes = readSync(fd, data, 0, data.length, size - data.length);
+      const marker = rolloutMarker(data.toString('utf8', 0, bytes), previous);
+      if (marker !== previous || size <= limit) return marker;
+    }
+    return previous;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Context use from a rollout: the latest token count gives the tokens of the
 // last request and the model's window; a later compaction makes the use
 // unknown until the next count. Reads backwards, at most `maxBytes`.
@@ -68,7 +102,7 @@ export function rolloutContext(path, size, maxBytes = 8 * 1024 * 1024) {
 }
 export function rolloutStatus(status, marker, mtime, now = Date.now()) {
   if (status?.type === 'active') return status;
-  if (marker?.running && now - mtime < 30 * 60 * 1000)
+  if (marker?.running && now - (marker.activityAt ?? mtime) < 30 * 60 * 1000)
     return { type: 'active', activeFlags: [], derived: true };
   return status || { type: 'notLoaded' };
 }
@@ -168,17 +202,8 @@ export class LocalSessions {
       const st = statSync(path),
         previous = this.tails.get(id);
       if (previous?.mtime === st.mtimeMs && previous.size === st.size) return previous;
-      let marker = previous?.marker;
-      if (this.kind === 'codex' && Date.now() - st.mtimeMs < 30 * 60 * 1000) {
-        const fd = openSync(path, 'r');
-        try {
-          const data = Buffer.alloc(Math.min(st.size, 65536));
-          readSync(fd, data, 0, data.length, Math.max(0, st.size - data.length));
-          marker = rolloutMarker(data.toString(), st.size < (previous?.size || 0) ? null : marker);
-        } finally {
-          closeSync(fd);
-        }
-      }
+      const prior = previous && st.size > previous.size ? previous.marker : null;
+      const marker = this.kind === 'codex' ? readRolloutMarker(path, st.size, prior) : null;
       const value = { mtime: st.mtimeMs, size: st.size, marker };
       this.tails.set(id, value);
       return value;
@@ -186,18 +211,16 @@ export class LocalSessions {
       return null;
     }
   }
-  // Codex writes a rollout only while working, so its modification time is
-  // activity. Claude transcripts get bookkeeping lines after a conversation
-  // ends, and agy rewrites a conversation's database when it is merely loaded
-  // (opened on the web), so those keep the time their backend reports.
+  // Both updatedAt and mtime include Codex settings changes. recencyAt tracks
+  // prompts, while a real turn can finish hours later or run in another process.
   decorate(thread) {
     if (this.kind !== 'codex') return thread;
     const tail = this.tail(thread.id);
-    if (!tail) return thread;
+    const activity = Math.floor((tail?.marker?.activityAt || 0) / 1000);
     return {
       ...thread,
-      updatedAt: Math.max(thread.updatedAt || 0, Math.floor(tail.mtime / 1000)),
-      status: rolloutStatus(thread.status, tail.marker, tail.mtime),
+      updatedAt: Math.max(thread.recencyAt || 0, activity) || thread.updatedAt,
+      status: tail ? rolloutStatus(thread.status, tail.marker, tail.mtime) : thread.status,
     };
   }
   context(id) {
